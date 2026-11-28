@@ -80,6 +80,7 @@ model User {
   schoolHabits       SchoolHabit[]
   learningLogEntries LearningLogEntry[]
   notePhotos         NotePhoto[]
+  documentImports    DocumentImport[]
   classRecordings    ClassRecording[]
   tutorMessages      TutorMessage[]
   drillVideos        DrillVideo[]
@@ -185,11 +186,12 @@ model Subject {
   exams           Exam[]
   studySessions   StudySession[]
   flashcards      Flashcard[]
+  documentImports DocumentImport[]
   revisionLinks   RevisionLink[]
   markedPapers    MarkedPaper[]
+  podcastEpisodes PodcastEpisode[]
 
   @@index([userId])
-  podcastEpisodes PodcastEpisode[]
 }
 
 model TimetableSlot {
@@ -1003,9 +1005,9 @@ model PodcastEpisode {
 }
 
 model PlanCheck {
-  id     String @id @default(cuid())
-  userId String
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   // What it is about: "homework:<id>", "workout:<id>", "match:<id>" …
   // A plain string rather than six nullable foreign keys, because the row has
   // to survive the thing it points at being deleted — "I missed this and here
@@ -1176,4 +1178,61 @@ model PaperQuestion {
   analysis     String?
 
   @@index([paperId, position])
+}
+
+/**
+ * A document the student handed the app to be turned into revision material.
+ * A set of lesson slides is 130 pages and a term's worth of definitions; the
+ * API takes at most 100 pages in one request and would be re-sent in full on
+ * every step of a tool loop, so one pass over the whole thing is both refused
+ * and expensive. It is read in batches instead, and this row is where the
+ * reading has got to: `nextPage` is the cursor, so a page closed halfway
+ * through picks up where it stopped rather than starting the bill again.
+ */
+model DocumentImport {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  // The stored /uploads path. Kept so the notes can link back to the pages
+  // they came from, and so a half-finished import can be carried on.
+  filePath  String
+  pageCount Int
+  // How far the reading has got, as a 0-based page index. pageCount means done.
+  nextPage  Int      @default(0)
+  status    String   @default("READING") // READING | DONE | FAILED
+  // Why it stopped, in the words the student is shown. Null while it is fine.
+  problem   String?
+  cardCount Int      @default(0)
+  subjectId String?
+  subject   Subject? @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+
+  sections DocumentImportSection[]
+
+  @@index([userId, createdAt])
+}
+
+/**
+ * What one batch of pages came to: a heading and the notes written from it.
+ * One row per batch rather than one per document, because they arrive one at
+ * a time and the student watches them appear — and because a batch that fails
+ * leaves the ones before it standing.
+ */
+model DocumentImportSection {
+  id        String         @id @default(cuid())
+  // No userId of its own, the same as PaperQuestion: a section belongs to its
+  // import, the import belongs to an account, and it is cascade-deleted with
+  // it. One owner, in one place, rather than two that can disagree.
+  importId  String
+  import    DocumentImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  heading   String
+  notes     String
+  // 1-based and inclusive, as a person counts pages in a PDF reader.
+  fromPage  Int
+  toPage    Int
+  cardCount Int            @default(0)
+  createdAt DateTime       @default(now())
+
+  @@index([importId, fromPage])
 }
