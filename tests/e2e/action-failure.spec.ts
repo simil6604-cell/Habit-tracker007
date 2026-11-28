@@ -77,9 +77,18 @@ test("a plan that cannot be built says so, instead of killing the School page", 
   await page.getByRole("button", { name: "Build it" }).click();
 
   // A sentence in the panel, and the panel is still there.
-  await expect(page.getByTestId("plan-builder")).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText(/didn't get through/i)).toBeVisible();
-  await expect(page.getByText(/[Nn]othing was saved/)).toBeVisible();
+  //
+  // Scoped to the panel on purpose. From the moment the route is in place
+  // every server action fails, not only this one, so the strip at the
+  // bottom of the layout may be carrying a sentence of its own about
+  // whichever other action the page fired — and a page-wide match for the
+  // same words then resolves to two elements and fails on strictness,
+  // about half the time. The strip has its own test below; this one is
+  // about what the builder says where the student is looking.
+  const builder = page.getByTestId("plan-builder");
+  await expect(builder).toBeVisible({ timeout: 15_000 });
+  await expect(builder.getByText(/didn't get through/i)).toBeVisible();
+  await expect(builder.getByText(/[Nn]othing was saved/)).toBeVisible();
   // What was typed is still typed: nobody retypes a brief because a button
   // failed.
   await expect(page.getByTestId("plan-brief")).toHaveValue("Behind on osmosis");

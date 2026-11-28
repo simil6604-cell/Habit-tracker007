@@ -244,6 +244,8 @@ async function wipe(tx: Prisma.TransactionClient, userId: string): Promise<void>
   await tx.footballLink.deleteMany({ where: { userId } });
   // Questions cascade from the paper, so the paper alone is enough.
   await tx.markedPaper.deleteMany({ where: { userId } });
+  // Sections cascade from the import, the same way.
+  await tx.documentImport.deleteMany({ where: { userId } });
   await tx.assessment.deleteMany({ where: { userId } });
 }
 
@@ -478,6 +480,33 @@ export async function restoreBackup(userId: string, archive: Buffer): Promise<Re
         if (!qRow) continue;
         qRow.paperId = newId;
         await create((r) => tx.paperQuestion.create({ data: r as never }), withNewId(qRow));
+      }
+    }
+
+    /*
+     * Imported documents, and the notes each run of pages came to.
+     *
+     * The same shape as the marked papers above: the sections are written
+     * under the import's new id, in page order, so "pages 21–40" still
+     * belongs to the document it was read out of. The PDF itself is not in
+     * the backup — the notes and the cards are what was made from it, and
+     * they stand on their own.
+     */
+    for (const entry of rows(data.documentImports)) {
+      const row = scalars(entry, owned);
+      if (!row) continue;
+      if (row.subjectId != null && !link(row, "subjectId")) row.subjectId = null;
+      const oldId = typeof row.id === "string" ? row.id : null;
+      const importRow = withNewId(row);
+      await create((r) => tx.documentImport.create({ data: r as never }), importRow);
+
+      const newId = typeof importRow.id === "string" ? importRow.id : null;
+      if (!oldId || !newId) continue;
+      for (const nested of rows((entry as Record<string, unknown>).sections)) {
+        const sectionRow = scalars(nested);
+        if (!sectionRow) continue;
+        sectionRow.importId = newId;
+        await create((r) => tx.documentImportSection.create({ data: r as never }), withNewId(sectionRow));
       }
     }
 

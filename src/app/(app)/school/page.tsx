@@ -51,6 +51,7 @@ const SCHOOL_SECTIONS: readonly JumpSection[] = [
   // button beside "My notes & recordings", nine sections down.
   { id: "flashcards-page", label: "Flashcards", href: "/school/flashcards" },
   { id: "podcast-page", label: "Podcast", href: "/school/podcast" },
+  { id: "documents-page", label: "Documents", href: "/school/documents" },
 ];
 
 export default async function SchoolPage({
@@ -335,6 +336,13 @@ export default async function SchoolPage({
               <Link href="/school/podcast">
                 <Button variant="outline" size="sm">
                   Podcast
+                </Button>
+              </Link>
+              {/* A PDF of slides is notes you already have — read in, it
+                  becomes notes you can revise from and cards in the deck. */}
+              <Link href="/school/documents">
+                <Button variant="outline" size="sm">
+                  Documents
                 </Button>
               </Link>
             </div>

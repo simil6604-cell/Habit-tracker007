@@ -142,6 +142,9 @@ export async function loadBackupData(userId: string): Promise<Record<string, unk
       revisionLinks: true,
       footballLinks: true,
       markedPapers: { include: { questions: true } },
+      // The notes written out of an imported document, with the document row
+      // that says which pages they came from and how far the reading got.
+      documentImports: { include: { sections: true } },
       assessments: true,
       // These hang off topics as well, and are included there. Kept at the top
       // level too so an entry whose topic was deleted is still in the backup.

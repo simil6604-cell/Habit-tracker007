@@ -652,7 +652,13 @@ test.describe.serial("full app walkthrough", () => {
     await expect(page.getByTestId("own-blocks").locator("li", { hasText: todo })).toBeVisible();
 
     // In the calendar once, with no time against it.
-    await page.goto("/calendar?view=week");
+    //
+    // Asked for by date rather than "this week": the block is two days out,
+    // weeks start on Monday, and run on a Friday, Saturday or Sunday those
+    // two days land in next week — where the current week's view quite
+    // correctly does not show it. The test then failed for being run on the
+    // wrong day of the week, which is nothing to do with what it checks.
+    await page.goto(`/calendar?view=week&date=${inDays(2)}`);
     await expect(page.getByText(todo)).toHaveCount(1);
 
     // A length with no time to measure it from is refused rather than quietly
@@ -1467,12 +1473,13 @@ test.describe.serial("full app walkthrough", () => {
     const hrefs = await bar.locator("a").evaluateAll((links) => links.map((l) => l.getAttribute("href") ?? ""));
     expect(hrefs.length, "the bar has chips at all").toBeGreaterThan(3);
 
-    // Two of the chips are pages rather than sections — flashcards and the
-    // podcast, both of which were reachable only from a button nine
-    // sections down this page, which is to say not reachable.
+    // Three of the chips are pages rather than sections — flashcards, the
+    // podcast and documents. The first two were reachable only from a button
+    // nine sections down this page, which is to say not reachable; the third
+    // would have been the same.
     const anchors = hrefs.filter((href) => href.startsWith("#"));
     const pages = hrefs.filter((href) => !href.startsWith("#"));
-    expect(pages).toEqual(["/school/flashcards", "/school/podcast"]);
+    expect(pages).toEqual(["/school/flashcards", "/school/podcast", "/school/documents"]);
     for (const href of pages) {
       expect((await page.request.get(href)).status(), `${href} is a real page`).toBeLessThan(400);
     }
