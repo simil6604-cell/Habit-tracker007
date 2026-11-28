@@ -19,7 +19,11 @@ import { PDFDocument, StandardFonts } from "pdf-lib";
  * insert a row.
  */
 
-type Row = Record<string, any>;
+type Row = Record<string, unknown>;
+
+/** The store is untyped on purpose; these keep the reads honest anyway. */
+const num = (value: unknown): number => (typeof value === "number" ? value : 0);
+const str = (value: unknown): string => (typeof value === "string" ? value : "");
 
 const db = {
   documentImport: [] as Row[],
@@ -40,12 +44,12 @@ vi.mock("@/lib/db/prisma", () => ({
   prisma: {
     subject: { findFirst: vi.fn(async () => null) },
     documentImport: {
-      create: vi.fn(async ({ data }: Row) => {
+      create: vi.fn(async ({ data }: { data: Row }) => {
         const row = { id: id("imp"), nextPage: 0, status: "READING", problem: null, cardCount: 0, createdAt: new Date(), subjectId: null, ...data };
         db.documentImport.push(row);
         return row;
       }),
-      findFirst: vi.fn(async ({ where }: Row) => {
+      findFirst: vi.fn(async ({ where }: { where: Row }) => {
         const row = db.documentImport.find((r) => matches(r, where));
         if (!row) return null;
         return {
@@ -53,34 +57,39 @@ vi.mock("@/lib/db/prisma", () => ({
           subject: null,
           sections: db.documentImportSection
             .filter((s) => s.importId === row.id)
-            .sort((a, b) => a.fromPage - b.fromPage),
+            .sort((a, b) => num(a.fromPage) - num(b.fromPage)),
         };
       }),
       findMany: vi.fn(async () => []),
-      updateMany: vi.fn(async ({ where, data }: Row) => {
+      updateMany: vi.fn(async ({ where, data }: { where: Row; data: Row }) => {
         for (const row of db.documentImport.filter((r) => matches(r, where))) Object.assign(row, data);
         return { count: 1 };
       }),
-      update: vi.fn(async ({ where, data }: Row) => {
+      update: vi.fn(async ({ where, data }: { where: Row; data: Row }) => {
         const row = db.documentImport.find((r) => r.id === where.id)!;
-        for (const [key, value] of Object.entries(data as Row)) {
-          if (value && typeof value === "object" && "increment" in value) row[key] += (value as Row).increment;
-          else row[key] = value;
+        for (const [key, value] of Object.entries(data)) {
+          if (value && typeof value === "object" && "increment" in value) {
+            row[key] = num(row[key]) + num((value as Row).increment);
+          } else {
+            row[key] = value;
+          }
         }
         return row;
       }),
       deleteMany: vi.fn(async () => ({ count: 0 })),
     },
     documentImportSection: {
-      create: vi.fn(async ({ data }: Row) => {
+      create: vi.fn(async ({ data }: { data: Row }) => {
         const row = { id: id("sec"), createdAt: new Date(), ...data };
         db.documentImportSection.push(row);
         return row;
       }),
     },
     flashcard: {
-      findMany: vi.fn(async ({ where }: Row) => db.flashcard.filter((r) => matches(r, where)).map((r) => ({ front: r.front }))),
-      create: vi.fn(async ({ data }: Row) => {
+      findMany: vi.fn(async ({ where }: { where: Row }) =>
+        db.flashcard.filter((r) => matches(r, where)).map((r) => ({ front: str(r.front) }))
+      ),
+      create: vi.fn(async ({ data }: { data: Row }) => {
         const row = { id: id("card"), ...data };
         db.flashcard.push(row);
         return row;
@@ -134,15 +143,16 @@ beforeAll(async () => {
     req.on("data", (chunk) => (raw += chunk));
     req.on("end", async () => {
       const body = raw ? JSON.parse(raw) : {};
-      const blocks = body.messages?.[0]?.content ?? [];
-      const document = blocks.find((b: Row) => b.type === "document");
-      const text = blocks.find((b: Row) => b.type === "text");
+      const blocks: Row[] = body.messages?.[0]?.content ?? [];
+      const document = blocks.find((block) => block.type === "document");
+      const text = blocks.find((block) => block.type === "text");
+      const data = str((document?.source as Row | undefined)?.data);
       let pages = 0;
-      if (document?.source?.data) {
-        const loaded = await PDFDocument.load(Buffer.from(document.source.data, "base64"));
+      if (data) {
+        const loaded = await PDFDocument.load(Buffer.from(data, "base64"));
         pages = loaded.getPageCount();
       }
-      captured.push({ pages, prompt: text?.text ?? "" });
+      captured.push({ pages, prompt: str(text?.text) });
 
       const next = replies.shift();
       if (next && typeof next !== "string") {
