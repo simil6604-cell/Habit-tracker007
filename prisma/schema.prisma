@@ -875,6 +875,10 @@ model SchoolAIUpload {
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   path      String
+  // What the student called it. The stored file is a UUID, so without this
+  // the name is gone by the time anything downstream wants to title itself
+  // after it — which is what a long PDF's notes are filed under.
+  filename  String?
   createdAt DateTime @default(now())
 
   @@unique([userId, path])
@@ -1242,6 +1246,10 @@ model DocumentImport {
   cardCount Int      @default(0)
   subjectId String?
   subject   Subject? @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  // The notebook page its notes were written to, once it finished. Held as a
+  // plain id rather than a relation: the student owns that page afterwards
+  // and may delete it, and that is not a reason to touch the import.
+  notebookPageId String?
   createdAt DateTime @default(now())
 
   sections DocumentImportSection[]

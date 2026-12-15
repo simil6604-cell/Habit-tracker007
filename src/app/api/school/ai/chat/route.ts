@@ -96,10 +96,14 @@ export async function POST(request: Request) {
       };
 
       write({ type: "start", chatId });
+      // The browser drives the reading of a long document, a batch of pages
+      // at a time — a server action that long is a request the host gives up
+      // on. So the ids go out with the first event, before the answer: the
+      // panel can show "reading page 20 of 77" while the tutor is still
+      // writing its line about it.
+      if (opened.study.length > 0) write({ type: "study", documents: opened.study });
       try {
-        await answerInChat(userId, chatId, opened.history, opened.question, opened.photos, spoken, (text) =>
-          write({ type: "delta", text })
-        );
+        await answerInChat(userId, chatId, opened, spoken, (text) => write({ type: "delta", text }));
       } catch (err) {
         // answerInChat turns an AI failure into a stored reply by itself, so
         // reaching here means something underneath it broke — the database,

@@ -12,8 +12,10 @@ import {
   currentChatId,
   SCHOOL_AI_HISTORY_LIMIT,
   SCHOOL_PAGES,
+  splitChatAttachments,
 } from "./school-ai-run";
 import { chatLabel, cleanChatTitle } from "./chat-titles";
+import { writeImportNotebookPage } from "./document-import-run";
 
 export type SchoolAIMessageEntry = {
   id: string;
@@ -99,7 +101,12 @@ export async function uploadSchoolAIPhotos(formData: FormData): Promise<UploadRe
       if (path) {
         // Recorded as staged, which is what later tells this file apart from
         // every other photo sitting in the same directory.
-        await prisma.schoolAIUpload.create({ data: { userId, path } });
+        await prisma.schoolAIUpload.create({
+          // The name they chose is kept beside the file, because the file is
+          // a UUID: a long PDF becomes a set of notes filed under a title,
+          // and "0f3c…b1.pdf" is not one.
+          data: { userId, path, filename: (file.name || "").slice(0, 200) || null },
+        });
         paths.push(path);
       }
     } catch (err) {
@@ -218,7 +225,21 @@ export async function editSchoolAIMessage(
     },
   });
 
-  await answerInChat(userId, message.chatId, history, trimmed, photos, false);
+  /*
+   * A long PDF on the edited message is not read again.
+   *
+   * It was read the first time the message was sent — the notes and the cards
+   * are already in their deck — and fixing a typo in the question is not a
+   * reason to spend a second document's worth of reading. It is left off the
+   * request for the same reason it was the first time: it does not fit in one.
+   */
+  const { attach } = await splitChatAttachments(photos);
+  await answerInChat(
+    userId,
+    message.chatId,
+    { question: trimmed, photos, attach, study: [], refused: [], history },
+    false
+  );
   for (const page of SCHOOL_PAGES) revalidatePath(page);
   return getSchoolAIMessages(message.chatId);
 }
@@ -388,4 +409,90 @@ export async function deleteSchoolAIChat(chatId: string): Promise<SchoolAIChatSu
   }
   revalidatePath("/school");
   return listSchoolAIChats();
+}
+
+/**
+ * Writes the end of a long document's reading into the conversation it
+ * arrived in.
+ *
+ * The reading itself is driven from the browser, a batch of pages at a time,
+ * because it is minutes of requests. This is what closes it off: the notes go
+ * into the student's own notebook, and the chat gets a line saying what came
+ * out of it — so the thread is still the record of what happened, rather than
+ * a question whose answer turned up on three other pages.
+ *
+ * Called once, at the end of the loop. It writes what it is told to write and
+ * does not check whether it has run before: the alternative is a marker
+ * column whose only job is to protect against a caller this app does not
+ * have, and a duplicate line in a chat is not worth that.
+ */
+export async function recordChatDocumentRead(chatId: string, importId: string): Promise<SchoolAIMessageEntry[]> {
+  const userId = await requireUserId();
+
+  const chat = await prisma.schoolAIChat.findFirst({ where: { id: chatId, userId }, select: { id: true } });
+  if (!chat) return getSchoolAIMessages();
+
+  const row = await prisma.documentImport.findFirst({
+    where: { id: importId, userId },
+    select: {
+      id: true,
+      title: true,
+      pageCount: true,
+      nextPage: true,
+      status: true,
+      problem: true,
+      cardCount: true,
+      _count: { select: { sections: true } },
+    },
+  });
+  if (!row) return getSchoolAIMessages(chatId);
+
+  // Somewhere they can write on, which is what notes are for. An import whose
+  // pages held nothing worth keeping gets no page, and says so below.
+  const pageId = await writeImportNotebookPage(userId, row.id);
+
+  /*
+   * Three different things to say, not one with zeros in it.
+   *
+   * "Stopped at page 0 of 77 — 0 sets of notes, 0 new cards" is what the
+   * one-shape version produced when nothing could be read at all, and it
+   * reads as a broken counter rather than as a reason. No emphasis markers
+   * either: the transcript renders bold and lists, and an underscore it does
+   * not render is an underscore the student sees.
+   */
+  const sections = row._count.sections;
+  const parts: string[] = [];
+  const read = sections > 0 || row.cardCount > 0;
+
+  if (row.status === "DONE") {
+    parts.push(`**${row.title}** — read, all ${row.pageCount} pages.`);
+  } else if (!read) {
+    parts.push(`**${row.title}** — couldn't be read.`);
+    if (row.problem) parts.push(row.problem);
+    parts.push("", "Nothing was lost. It is on your Documents page, ready to try again.");
+  } else {
+    parts.push(`**${row.title}** — stopped at page ${row.nextPage} of ${row.pageCount}.`);
+    if (row.problem) parts.push(row.problem);
+    parts.push("", "What it read up to there is saved. Carry it on from your Documents page.");
+  }
+
+  if (read) {
+    parts.push(
+      "",
+      `- ${sections} ${sections === 1 ? "set" : "sets"} of notes${
+        pageId ? ", in your notebook and on your Documents page" : ", on your Documents page"
+      }`,
+      `- ${row.cardCount} ${row.cardCount === 1 ? "new card" : "new cards"} in your deck`
+    );
+  }
+
+  await prisma.schoolAIMessage.create({
+    data: { userId, chatId, role: "ASSISTANT", content: parts.join("\n") },
+  });
+  await prisma.schoolAIChat.updateMany({ where: { id: chatId, userId }, data: { updatedAt: new Date() } });
+  for (const page of SCHOOL_PAGES) revalidatePath(page);
+  revalidatePath("/school/notebook");
+  revalidatePath("/school/documents");
+
+  return getSchoolAIMessages(chatId);
 }

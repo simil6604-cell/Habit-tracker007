@@ -25,6 +25,16 @@ import {
 } from "./school-ai-photos";
 import { schoolAITools } from "./ai-tools";
 import { ADOPTED_CHAT_TITLE } from "./chat-titles";
+import {
+  refusedNote,
+  splitChatDocuments,
+  studyDirection,
+  studyNote,
+  type ChatDocument,
+  type StudyDocument,
+} from "./chat-documents";
+import { documentTitle, MAX_DOCUMENT_PAGES } from "./document-import";
+import { beginImportFromUpload, uploadPageCount } from "./document-import-run";
 
 /**
  * Asking the tutor, and writing down what it said.
@@ -151,6 +161,56 @@ async function attachHistoryImages(
 }
 
 /**
+ * Which of the attached files go into the question itself.
+ *
+ * Photos always do. A PDF does if it is short enough to be looked at — see
+ * chat-documents.ts for why a long one cannot be, and what happens to it
+ * instead. Counting pages reads the page tree rather than the pages, so this
+ * costs a file read and nothing else.
+ */
+export async function splitChatAttachments(
+  paths: string[]
+): Promise<{ attach: string[]; study: { path: string; pages: number }[] }> {
+  const documents: ChatDocument[] = [];
+  const photos = new Set<string>();
+
+  for (const path of paths) {
+    if (!isDocumentPath(path)) {
+      photos.add(path);
+      continue;
+    }
+    // Counted once and kept: the caller needs the number too, and a 10MB
+    // file read twice for the same answer is a read too many.
+    documents.push({ path, pages: await uploadPageCount(path) });
+  }
+
+  const split = splitChatDocuments(documents);
+  const keep = new Set(split.attach);
+  const pages = new Map(documents.map((document) => [document.path, document.pages ?? 0]));
+
+  return {
+    // Back into the order they arrived in, so the first thing they attached
+    // is the first thing the tutor sees.
+    attach: paths.filter((path) => photos.has(path) || keep.has(path)),
+    study: split.study.map((path) => ({ path, pages: pages.get(path) ?? 0 })),
+  };
+}
+
+/** Everything one turn needs, settled before the tutor is asked anything. */
+export type OpenedTurn = {
+  question: string;
+  /** Everything attached to the message, which is what the thread shows. */
+  photos: string[];
+  /** The subset that goes to the API with this question. */
+  attach: string[];
+  /** The long documents being read into notes and cards instead. */
+  study: StudyDocument[];
+  /** And the ones too long even for that, which must not pass in silence. */
+  refused: { title: string; pageCount: number }[];
+  history: { role: string; content: string; imagePaths: string | null; failed: boolean }[];
+};
+
+/**
  * Asks, and writes the answer down.
  *
  * Pulled out of sending so that editing a question can reuse it: both have
@@ -160,9 +220,7 @@ async function attachHistoryImages(
 export async function answerInChat(
   userId: string,
   chatId: string,
-  history: { role: string; content: string; imagePaths: string | null; failed: boolean }[],
-  question: string,
-  photos: string[],
+  turn: OpenedTurn,
   spoken: boolean,
   /**
    * Called with each piece of the answer as it arrives.
@@ -173,6 +231,7 @@ export async function answerInChat(
    */
   onText?: (chunk: string) => void
 ): Promise<void> {
+  const { history, question, attach, study, refused } = turn;
   let reply: string;
   /*
    * Whether what we are about to store is an answer or an apology.
@@ -191,7 +250,7 @@ export async function answerInChat(
     // Kept on screen, left out of the conversation — see `failed` above.
     const turns: SchoolAITurn[] = chatContextTurns(history);
 
-    const { images, documents, skipped, bytes } = await loadAttachments(photos);
+    const { images, documents, skipped, bytes } = await loadAttachments(attach);
     // Appended rather than replacing: which syllabus they are on and what is
     // coming up still apply out loud. Only the shape of the answer changes.
     const base = await buildSchoolAISystemPrompt(userId);
@@ -200,9 +259,18 @@ export async function answerInChat(
     const expression = (
       await prisma.user.findUnique({ where: { id: userId }, select: { aiExpression: true } })
     )?.aiExpression;
-    const system = spoken
-      ? `${base}\n${SPOKEN_BOARD_STYLE}\n${speechDirection(expression)}`
-      : `${base}\n${writingDirection(expression)}`;
+    const reading = studyDirection(study);
+    const system = [
+      base,
+      spoken ? SPOKEN_BOARD_STYLE : "",
+      spoken ? speechDirection(expression) : writingDirection(expression),
+      // Last, because it is about this one message rather than about the
+      // student, and because a tutor that claims to have read seventy-seven
+      // pages it has not seen is worse than one that says nothing.
+      reading,
+    ]
+      .filter(Boolean)
+      .join("\n");
     /*
      * Real turns rather than a transcript flattened into one message: this
      * is a conversation, and the API takes one — with the photos still in
@@ -283,9 +351,22 @@ export async function answerInChat(
     // Never let a photo go unanswered-for in silence: if one couldn't be read
     // or didn't fit, the reply says so rather than quietly covering the rest.
     if (skipped > 0) {
-      reply = `_(${skipped} of your ${photos.length} files couldn't be included — too large, or the file is missing. Send ${skipped === 1 ? "it" : "them"} again on their own if ${skipped === 1 ? "it matters" : "they matter"}.)_\n\n${reply}`;
+      reply = `_(${skipped} of your ${attach.length} files couldn't be included — too large, or the file is missing. Send ${skipped === 1 ? "it" : "them"} again on their own if ${skipped === 1 ? "it matters" : "they matter"}.)_\n\n${reply}`;
     }
   }
+
+  /*
+   * What the app is doing with the long documents, in its own words.
+   *
+   * Outside the branch above, so it is said whether or not there was a tutor
+   * to answer: the reading starts either way, and a document too long even to
+   * be read has to be named either way. The tutor was told about these, which
+   * is not the same as this having happened.
+   */
+  const note = studyNote(study);
+  if (note) reply = `${reply}\n\n${note}`;
+  const refusal = refusedNote(refused, MAX_DOCUMENT_PAGES);
+  if (refusal) reply = `${reply}\n\n${refusal}`;
 
   await prisma.schoolAIMessage.create({ data: { userId, chatId, role: "ASSISTANT", content: reply, failed } });
   // Moves it to the top of the list, which is what "recent" means there.
@@ -309,16 +390,56 @@ export async function openSchoolAITurn(
   chatId: string,
   content: string,
   imagePaths: string[]
-): Promise<{
-  question: string;
-  photos: string[];
-  history: { role: string; content: string; imagePaths: string | null; failed: boolean }[];
-} | null> {
+): Promise<OpenedTurn | null> {
   const question = content.trim();
   const photos = ownedUploadPaths(imagePaths, userId).slice(0, MAX_PHOTOS_PER_MESSAGE);
   // A photo on its own is a real question ("what's wrong with this?"), so an
   // empty box is only empty when nothing is attached either.
   if (!question && photos.length === 0) return null;
+
+  /*
+   * What is short enough to look at, and what has to be read instead.
+   *
+   * Decided here rather than when the file was uploaded, because this is the
+   * moment it becomes part of a question — and decided before the staged rows
+   * go, because those rows carry the name the student gave the file and the
+   * notes are filed under it.
+   */
+  const { attach, study: tooLong } = await splitChatAttachments(photos);
+  const names = new Map(
+    (
+      await prisma.schoolAIUpload.findMany({
+        where: { userId, path: { in: photos } },
+        select: { path: true, filename: true },
+      })
+    ).map((row) => [row.path, row.filename])
+  );
+
+  /*
+   * Started even with no AI connected, on purpose.
+   *
+   * The first batch then fails with "no AI service is connected", which is
+   * written into the chat as a sentence the student can act on. The
+   * alternative is a file that arrives, is silently not read, and is never
+   * mentioned again — which from their side is indistinguishable from the app
+   * ignoring it. The Documents page makes the same choice.
+   */
+  const study: StudyDocument[] = [];
+  const refused: { title: string; pageCount: number }[] = [];
+  for (const { path, pages } of tooLong) {
+    if (!pages) continue;
+    const title = documentTitle(names.get(path) || "Document");
+    // Past the reader's own ceiling there is nothing to start, and saying so
+    // is the whole job: a file that is neither looked at nor read and never
+    // mentioned is a file the app appeared to ignore.
+    if (pages > MAX_DOCUMENT_PAGES) {
+      refused.push({ title, pageCount: pages });
+      continue;
+    }
+    const started = await beginImportFromUpload(userId, path, names.get(path) ?? null, pages, null);
+    if (started) study.push(started);
+    else refused.push({ title, pageCount: pages });
+  }
 
   // Newest first then reversed: taken ascending with a `take`, the tutor's
   // context would freeze at the first 200 messages ever sent and never move.
@@ -347,7 +468,7 @@ export async function openSchoolAITurn(
     await prisma.schoolAIUpload.deleteMany({ where: { userId, path: { in: photos } } });
   }
 
-  return { question, photos, history };
+  return { question, photos, attach, study, refused, history };
 }
 
 /** How much of the conversation is kept on screen and available to the tutor. */

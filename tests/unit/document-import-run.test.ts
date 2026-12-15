@@ -29,6 +29,7 @@ const db = {
   documentImport: [] as Row[],
   documentImportSection: [] as Row[],
   flashcard: [] as Row[],
+  notebookPage: [] as Row[],
 };
 
 let nextId = 0;
@@ -95,6 +96,20 @@ vi.mock("@/lib/db/prisma", () => ({
         return row;
       }),
     },
+    // A finished document writes its notes into the student's own notebook,
+    // so that is part of this chain now.
+    notebookPage: {
+      create: vi.fn(async ({ data }: { data: Row }) => {
+        const row = { id: id("page"), ...data };
+        db.notebookPage.push(row);
+        return row;
+      }),
+      updateMany: vi.fn(async ({ where, data }: { where: Row; data: Row }) => {
+        const rows = db.notebookPage.filter((r) => matches(r, where));
+        for (const row of rows) Object.assign(row, data);
+        return { count: rows.length };
+      }),
+    },
   },
 }));
 
@@ -114,6 +129,7 @@ let deck: Buffer;
 vi.mock("@/lib/uploads/save-image", () => ({
   readUploadedImage: vi.fn(async () => deck),
   saveUploadedDocument: vi.fn(async () => "/uploads/student-1/deck.pdf"),
+  copyUploadedDocument: vi.fn(async () => "/uploads/student-1/copy.pdf"),
   deleteUploadedImage: vi.fn(async () => {}),
 }));
 
@@ -186,6 +202,7 @@ beforeEach(() => {
   db.documentImport.length = 0;
   db.documentImportSection.length = 0;
   db.flashcard.length = 0;
+  db.notebookPage.length = 0;
   captured = [];
   replies = [];
 });
@@ -305,5 +322,136 @@ describe("when a batch goes wrong", () => {
     const second = await continueDocumentImport(row.id);
     expect(second?.status).toBe("DONE");
     expect(db.flashcard).toHaveLength(20);
+  });
+});
+
+/**
+ * The notes, once the reading is finished.
+ *
+ * The Documents page has always shown them section by section, read-only.
+ * What was asked for is notes you can write on in the lesson, so a finished
+ * document also lands as a page in the notebook — and the one thing that
+ * must not happen is a second page every time something touches the import.
+ */
+describe("the notes it leaves behind", () => {
+  async function readAll(importId: string) {
+    const { continueDocumentImport } = await actions();
+    for (let guard = 0; guard < 10; guard += 1) {
+      const state = await continueDocumentImport(importId);
+      if (state?.status !== "READING") return state;
+    }
+    return null;
+  }
+
+  it("writes one notebook page, titled after the document", async () => {
+    const row = await startImport(40);
+    replies.push(batchAnswer(1, 20), batchAnswer(21, 20));
+    await readAll(row.id);
+
+    expect(db.notebookPage).toHaveLength(1);
+    expect(db.notebookPage[0].title).toBe("Year 12 Key Definitions");
+    // Every batch's notes are on it, in the order the pages were read.
+    const body = str(db.notebookPage[0].body);
+    expect(body).toContain("Terms 1–20");
+    expect(body).toContain("Terms 21–40");
+    // And as blocks, not as markup — which is the whole reason the notebook
+    // stores typed data rather than HTML.
+    expect(body).not.toContain("<");
+  });
+
+  it("does not write one until the document is actually finished", async () => {
+    const { continueDocumentImport } = await actions();
+    const row = await startImport(40);
+    replies.push(batchAnswer(1, 20));
+    await continueDocumentImport(row.id);
+
+    expect(db.notebookPage).toHaveLength(0);
+  });
+
+  it("updates its page rather than making another when it is finished twice", async () => {
+    const { continueDocumentImport } = await actions();
+    const row = await startImport(20);
+    replies.push(batchAnswer(1, 20));
+    await readAll(row.id);
+    expect(db.notebookPage).toHaveLength(1);
+
+    // Pressing "carry on" on a document that is already done.
+    await continueDocumentImport(row.id);
+    expect(db.notebookPage).toHaveLength(1);
+  });
+
+  it("does not put back a page the student deleted", async () => {
+    const { continueDocumentImport } = await actions();
+    const row = await startImport(20);
+    replies.push(batchAnswer(1, 20));
+    await readAll(row.id);
+
+    db.notebookPage.length = 0;
+    await continueDocumentImport(row.id);
+    expect(db.notebookPage).toHaveLength(0);
+  });
+
+  it("writes no page at all when the pages held nothing worth keeping", async () => {
+    const row = await startImport(20);
+    replies.push(JSON.stringify({ heading: "Title page", notes: "", cards: [{ front: "a", back: "b" }] }));
+    await readAll(row.id);
+
+    expect(db.documentImport[0].status).toBe("DONE");
+    expect(db.notebookPage).toHaveLength(0);
+  });
+});
+
+/**
+ * A long PDF arriving through the chat rather than through the upload form.
+ *
+ * Asked for in one line: send the tutor a two-hundred-page PDF and have it
+ * make notes and cards out of it. The tutor cannot read one — a request takes
+ * a hundred pages at most — so the chat hands it to this, which is the same
+ * reader the Documents page drives.
+ */
+describe("starting a document from the chat", () => {
+  async function run() {
+    return import("@/lib/school/document-import-run");
+  }
+
+  it("takes the file and names it after what the student called it", async () => {
+    const { beginImportFromUpload } = await run();
+    const started = await beginImportFromUpload(
+      "student-1",
+      "/uploads/student-1/9f2c.pdf",
+      "Unit_1_-_Basic_economic_ideas.pdf",
+      77,
+      null
+    );
+
+    expect(started).toEqual({ importId: expect.any(String), title: "Unit 1 - Basic economic ideas", pageCount: 77 });
+    expect(db.documentImport).toHaveLength(1);
+    // Its own copy of the file: deleting the import deletes its file, and the
+    // chat message it arrived on keeps its attachment.
+    expect(db.documentImport[0].filePath).toBe("/uploads/student-1/copy.pdf");
+    // And nothing has been read yet — that is the browser's job, a batch at a time.
+    expect(db.documentImport[0].nextPage).toBe(0);
+    expect(captured).toHaveLength(0);
+  });
+
+  it("refuses a document longer than one import takes, rather than half-reading it", async () => {
+    const { beginImportFromUpload } = await run();
+    const { MAX_DOCUMENT_PAGES } = await import("@/lib/school/document-import");
+    const started = await beginImportFromUpload("student-1", "/uploads/student-1/a.pdf", "Huge.pdf", MAX_DOCUMENT_PAGES + 1, null);
+
+    expect(started).toBeNull();
+    expect(db.documentImport).toHaveLength(0);
+  });
+
+  it("refuses a file it could not count", async () => {
+    const { beginImportFromUpload } = await run();
+    expect(await beginImportFromUpload("student-1", "/uploads/student-1/a.pdf", "Broken.pdf", 0, null)).toBeNull();
+    expect(db.documentImport).toHaveLength(0);
+  });
+
+  it("keeps the subject it was filed under", async () => {
+    const { beginImportFromUpload } = await run();
+    await beginImportFromUpload("student-1", "/uploads/student-1/a.pdf", "Econ.pdf", 40, "subject-9");
+    expect(db.documentImport[0].subjectId).toBe("subject-9");
   });
 });

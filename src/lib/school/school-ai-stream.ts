@@ -10,8 +10,12 @@
  * needs nothing that a text decoder does not already do.
  */
 
+/** A long document the browser is now expected to drive the reading of. */
+export type StreamedStudyDocument = { importId: string; title: string; pageCount: number };
+
 export type SchoolAIStreamEvent =
   | { type: "start"; chatId: string }
+  | { type: "study"; documents: StreamedStudyDocument[] }
   | { type: "delta"; text: string }
   | { type: "error"; message: string }
   | { type: "done" };
@@ -58,13 +62,28 @@ export function readNdjsonLines(buffer: string, chunk: string): { lines: string[
   return { lines: parts.filter((line) => line.trim() !== ""), rest };
 }
 
+function studyDocument(value: unknown): StreamedStudyDocument | null {
+  if (!value || typeof value !== "object") return null;
+  const { importId, title, pageCount } = value as Record<string, unknown>;
+  if (typeof importId !== "string" || !importId) return null;
+  return {
+    importId,
+    title: typeof title === "string" ? title : "Document",
+    pageCount: typeof pageCount === "number" ? pageCount : 0,
+  };
+}
+
 /** One line of the stream, or null if it is not something this app wrote. */
 export function parseStreamEvent(line: string): SchoolAIStreamEvent | null {
   try {
     const parsed: unknown = JSON.parse(line);
     if (!parsed || typeof parsed !== "object") return null;
-    const { type, text, message, chatId } = parsed as Record<string, unknown>;
+    const { type, text, message, chatId, documents } = parsed as Record<string, unknown>;
     if (type === "delta" && typeof text === "string") return { type: "delta", text };
+    if (type === "study") {
+      const kept = Array.isArray(documents) ? documents.map(studyDocument).filter(Boolean) : [];
+      return kept.length > 0 ? { type: "study", documents: kept as StreamedStudyDocument[] } : null;
+    }
     if (type === "done") return { type: "done" };
     if (type === "error") {
       return { type: "error", message: typeof message === "string" ? message : "That question didn't get through." };
@@ -88,7 +107,7 @@ export async function streamSchoolAIMessage(
   request: SchoolAIStreamRequest,
   onDelta: (text: string) => void,
   signal?: AbortSignal
-): Promise<{ chatId: string | null; problem: string | null }> {
+): Promise<{ chatId: string | null; problem: string | null; study: StreamedStudyDocument[] }> {
   const response = await fetch(SCHOOL_AI_STREAM_PATH, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -111,6 +130,7 @@ export async function streamSchoolAIMessage(
   let buffer = "";
   let chatId: string | null = null;
   let problem: string | null = null;
+  let study: StreamedStudyDocument[] = [];
 
   for (;;) {
     const { value, done } = await reader.read();
@@ -122,9 +142,10 @@ export async function streamSchoolAIMessage(
       if (!event) continue;
       if (event.type === "delta") onDelta(event.text);
       else if (event.type === "start") chatId = event.chatId;
+      else if (event.type === "study") study = event.documents;
       else if (event.type === "error") problem = event.message;
     }
   }
 
-  return { chatId, problem };
+  return { chatId, problem, study };
 }

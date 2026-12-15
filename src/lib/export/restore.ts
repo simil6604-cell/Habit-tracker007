@@ -515,6 +515,10 @@ export async function restoreBackup(userId: string, archive: Buffer): Promise<Re
       const row = scalars(entry, owned);
       if (!row) continue;
       if (row.subjectId != null && !link(row, "subjectId")) row.subjectId = null;
+      // Notebook pages are written before this loop, so the page an import's
+      // notes went to is already under its new id. If it did not survive, the
+      // import simply has no page.
+      if (row.notebookPageId != null && !link(row, "notebookPageId")) row.notebookPageId = null;
       const oldId = typeof row.id === "string" ? row.id : null;
       const importRow = withNewId(row);
       await create((r) => tx.documentImport.create({ data: r as never }), importRow);
