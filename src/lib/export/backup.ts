@@ -145,6 +145,9 @@ export async function loadBackupData(userId: string): Promise<Record<string, unk
       // The notes written out of an imported document, with the document row
       // that says which pages they came from and how far the reading got.
       documentImports: { include: { sections: true } },
+      // The pages written by hand. These are the one thing in here the app
+      // cannot make again from anything else.
+      notebookPages: true,
       assessments: true,
       // These hang off topics as well, and are included there. Kept at the top
       // level too so an entry whose topic was deleted is still in the backup.

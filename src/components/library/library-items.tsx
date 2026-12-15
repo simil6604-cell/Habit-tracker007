@@ -8,6 +8,7 @@ const TYPE_ICON: Record<LibraryItem["type"], string> = {
   FLASHCARD: "🗂️",
   NOTE: "📝",
   RECORDING: "🎙️",
+  PAGE: "📔",
 };
 
 export function LibraryItems({

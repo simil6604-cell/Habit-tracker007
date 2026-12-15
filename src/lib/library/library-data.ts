@@ -1,10 +1,11 @@
 import { prisma } from "@/lib/db/prisma";
 import { preview, type LibraryItem } from "./library";
+import { notePreview, pageLabel, parseNoteDoc } from "@/lib/notebook/note-doc";
 
 /**
  * Everything this account has made, as one flat list.
  *
- * Four tables, one shape. Each row keeps a link back to the page that owns it,
+ * Five tables, one shape. Each row keeps a link back to the page that owns it,
  * so the library is a way of finding things rather than a second place they
  * live — opening a flashcard still takes you to the flashcards page.
  *
@@ -17,7 +18,7 @@ export type LibrarySectionRow = { id: string; name: string; count: number };
 export type LibraryFolderRow = { id: string; name: string; count: number; sections: LibrarySectionRow[] };
 
 export async function getLibrary(userId: string): Promise<{ items: LibraryItem[]; folders: LibraryFolderRow[] }> {
-  const [flashcards, notePhotos, recordings, written, folders] = await Promise.all([
+  const [flashcards, notePhotos, recordings, written, notebookPages, folders] = await Promise.all([
     prisma.flashcard.findMany({
       where: { userId },
       select: { id: true, front: true, back: true, topic: true, createdAt: true, folderId: true, sectionId: true, subject: { select: { name: true } } },
@@ -44,6 +45,10 @@ export async function getLibrary(userId: string): Promise<{ items: LibraryItem[]
     prisma.learningLogEntry.findMany({
       where: { userId },
       select: { id: true, type: true, content: true, createdAt: true, folderId: true, sectionId: true, topic: { select: { id: true, name: true, subjectId: true } } },
+    }),
+    prisma.notebookPage.findMany({
+      where: { userId },
+      select: { id: true, title: true, body: true, createdAt: true, folderId: true, sectionId: true, subject: { select: { name: true } } },
     }),
     prisma.libraryFolder.findMany({
       where: { userId },
@@ -109,6 +114,21 @@ export async function getLibrary(userId: string): Promise<{ items: LibraryItem[]
       folderId: rec.folderId,
       sectionId: rec.sectionId,
     })),
+    ...notebookPages.map((page): LibraryItem => {
+      const doc = parseNoteDoc(page.body);
+      return {
+        id: `page-${page.id}`,
+        type: "PAGE",
+        kind: "Notebook page",
+        title: pageLabel(page.title, doc),
+        detail: notePreview(doc),
+        context: page.subject?.name ?? null,
+        createdAt: page.createdAt,
+        href: "/school/notebook",
+        folderId: page.folderId,
+        sectionId: page.sectionId,
+      };
+    }),
   ];
 
   const counts = new Map<string, number>();
@@ -130,11 +150,12 @@ export async function getLibrary(userId: string): Promise<{ items: LibraryItem[]
 
 /** Just the size of the library, for the count beside it in the sidebar. */
 export async function countLibrary(userId: string): Promise<number> {
-  const [flashcards, notePhotos, recordings, written] = await Promise.all([
+  const [flashcards, notePhotos, recordings, written, pages] = await Promise.all([
     prisma.flashcard.count({ where: { userId } }),
     prisma.notePhoto.count({ where: { userId } }),
     prisma.classRecording.count({ where: { userId } }),
     prisma.learningLogEntry.count({ where: { userId } }),
+    prisma.notebookPage.count({ where: { userId } }),
   ]);
-  return flashcards + notePhotos + recordings + written;
+  return flashcards + notePhotos + recordings + written + pages;
 }

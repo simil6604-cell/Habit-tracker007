@@ -93,6 +93,7 @@ model User {
   revisionLinks      RevisionLink[]
   footballLinks      FootballLink[]
   markedPapers       MarkedPaper[]
+  notebookPages      NotebookPage[]
 }
 
 model Account {
@@ -190,6 +191,7 @@ model Subject {
   revisionLinks   RevisionLink[]
   markedPapers    MarkedPaper[]
   podcastEpisodes PodcastEpisode[]
+  notebookPages   NotebookPage[]
 
   @@index([userId])
 }
@@ -951,6 +953,7 @@ model LibraryFolder {
   notePhotos      NotePhoto[]
   classRecordings ClassRecording[]
   learningLog     LearningLogEntry[]
+  notebookPages   NotebookPage[]
 
   @@unique([userId, name])
   @@index([userId])
@@ -1043,6 +1046,7 @@ model LibrarySection {
   notePhotos      NotePhoto[]
   classRecordings ClassRecording[]
   learningLog     LearningLogEntry[]
+  notebookPages   NotebookPage[]
 
   @@unique([folderId, name])
   @@index([userId])
@@ -1189,6 +1193,38 @@ model PaperQuestion {
  * reading has got to: `nextPage` is the cursor, so a page closed halfway
  * through picks up where it stopped rather than starting the bill again.
  */
+/**
+ * A page of the student's own notebook.
+ * `body` is a typed document rather than markup — see lib/notebook/note-doc —
+ * and `strokes` is what was drawn on top of it by hand. Both are stored as
+ * JSON strings because this app runs on SQLite, and both are parsed through a
+ * cleaner on the way in and on the way out, so a page that was edited outside
+ * the app, or restored from a backup, can only ever be text and marks.
+ */
+model NotebookPage {
+  id        String          @id @default(cuid())
+  userId    String
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// What the student called it. Null until they do; the list names it from its first line.
+  title     String?
+  /// The blocks, as JSON.
+  body      String          @default("")
+  /// The handwriting, as JSON.
+  strokes   String          @default("")
+  /// Which subject this belongs to, when they say. Null for a page that is just a page.
+  subjectId String?
+  subject   Subject?        @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  /// Filed in My Library, the same way a flashcard or a recording is.
+  folderId  String?
+  folder    LibraryFolder?  @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  sectionId String?
+  section   LibrarySection? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  @@index([userId, updatedAt])
+}
+
 model DocumentImport {
   id        String   @id @default(cuid())
   userId    String

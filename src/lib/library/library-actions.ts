@@ -104,6 +104,8 @@ export async function moveLibraryItem(itemId: string, formData: FormData): Promi
     await prisma.notePhoto.updateMany({ where: { id, userId }, data: { folderId, sectionId } });
   } else if (parsed.table === "log") {
     await prisma.learningLogEntry.updateMany({ where: { id, userId }, data: { folderId, sectionId } });
+  } else if (parsed.table === "page") {
+    await prisma.notebookPage.updateMany({ where: { id, userId }, data: { folderId, sectionId } });
   } else {
     await prisma.classRecording.updateMany({ where: { id, userId }, data: { folderId, sectionId } });
   }
