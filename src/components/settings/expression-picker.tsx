@@ -17,9 +17,18 @@ import { updateAIExpression } from "@/lib/settings/actions";
  * Saved immediately, with the choice shown straight away rather than after
  * the round trip: the server is the truth, but waiting half a second to see
  * whether a tap registered is what makes an app feel slow.
+ *
+ * Which leaves one thing that has to be said out loud rather than guessed
+ * at: the tick appears before the write has landed, so for a moment the
+ * screen is ahead of the database. `data-saved` carries what is actually
+ * stored, and it only moves once the server has said so. Without it the
+ * only way to tell a saved choice from an optimistic one is to reload and
+ * see — which is exactly how this was found, as a reload that came back
+ * with the old answer.
  */
 export function ExpressionPicker({ current }: { current: string }) {
   const [chosen, setChosen] = useState<string>(current);
+  const [saved, setSaved] = useState<string>(current);
   const [pending, startTransition] = useSafeTransition();
 
   function choose(id: ExpressionId) {
@@ -31,6 +40,7 @@ export function ExpressionPicker({ current }: { current: string }) {
         const form = new FormData();
         form.set("aiExpression", id);
         await updateAIExpression(form);
+        setSaved(id);
       } catch {
         // Put it back rather than showing a choice that was not saved.
         setChosen(previous);
@@ -39,7 +49,7 @@ export function ExpressionPicker({ current }: { current: string }) {
   }
 
   return (
-    <div className="flex flex-col gap-2" data-testid="expression-picker">
+    <div className="flex flex-col gap-2" data-testid="expression-picker" data-saved={saved}>
       {EXPRESSIONS.map((style) => {
         const active = style.id === chosen;
         return (

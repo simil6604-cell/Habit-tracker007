@@ -87,6 +87,7 @@ test("the expression setting reaches the voice", async ({ page }) => {
   await expect(page.getByTestId("expression-picker")).toBeVisible();
   await page.getByTestId("expression-CALM").click();
   await expect(page.getByTestId("expression-CALM")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("expression-picker")).toHaveAttribute("data-saved", "CALM");
 
   const calm = await askAndListen(page, "what is osmosis");
   const calmRate = calm[0].rate;
@@ -95,9 +96,12 @@ test("the expression setting reaches the voice", async ({ page }) => {
   await page.goto("/settings");
   await expect(page.getByTestId("expression-CALM")).toHaveAttribute("aria-pressed", "true");
 
-  // Now full throttle.
+  // Now full throttle. The tick appears before the write lands, so the thing
+  // to wait for is the picker saying what is actually stored — reloading on
+  // the tick alone raced the save and came back with the old answer.
   await page.getByTestId("expression-HYPE").click();
   await expect(page.getByTestId("expression-HYPE")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("expression-picker")).toHaveAttribute("data-saved", "HYPE");
   await page.reload();
   await expect(page.getByTestId("expression-HYPE")).toHaveAttribute("aria-pressed", "true");
 
