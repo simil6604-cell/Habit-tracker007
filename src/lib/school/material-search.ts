@@ -57,6 +57,24 @@ export function searchTerms(query: string): string[] {
   return terms;
 }
 
+/**
+ * A word with its plural ending taken off, so a question in the plural still
+ * finds material written in the singular.
+ *
+ * Substring matching already covers the other direction — asking about an
+ * "enzyme" finds a page that says "enzymes" — but students ask in the plural
+ * far more often than their notes are written in it: "explain enzymes" has to
+ * reach a card that says "What is an enzyme?". Only an ending is removed, and
+ * the result still has to appear in the text, so trimming a word that was
+ * never a plural ("gas" -> "ga") costs nothing: it simply matches nothing.
+ */
+export function stemTerm(word: string): string {
+  if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  if (word.length > 4 && word.endsWith("es")) return word.slice(0, -2);
+  if (word.length > 3 && word.endsWith("s")) return word.slice(0, -1);
+  return word;
+}
+
 /** A title match is worth three body matches: it is what the thing is called. */
 const TITLE_WEIGHT = 3;
 /** And the whole phrase appearing is worth more than its words appearing apart. */
@@ -76,8 +94,10 @@ export function scoreMaterial(item: MaterialItem, terms: string[], phrase: strin
 
   let score = 0;
   for (const term of terms) {
-    if (title.includes(term)) score += TITLE_WEIGHT;
-    if (body.includes(term)) score += 1;
+    const stem = stemTerm(term);
+    const has = (text: string) => text.includes(term) || (stem !== term && text.includes(stem));
+    if (has(title)) score += TITLE_WEIGHT;
+    if (has(body)) score += 1;
   }
   if (phrase.length >= 4 && (title.includes(phrase) || body.includes(phrase))) score += PHRASE_BONUS;
   return score;
@@ -94,12 +114,28 @@ export function scoreMaterial(item: MaterialItem, terms: string[], phrase: strin
  */
 const KIND_ORDER: Record<MaterialKind, number> = { notes: 0, page: 1, card: 2, confusion: 3 };
 
+/**
+ * What two pieces of material have to share to count as the same one.
+ *
+ * Kind is part of it: a card that says what a page says is a second way of
+ * meeting the same fact, which is how revision works. Two of the same card is
+ * not.
+ */
+function sameness(item: MaterialItem): string {
+  return `${item.kind}\n${item.title}\n${item.body}`.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
 export function rankMaterial(items: MaterialItem[], query: string, limit: number): MaterialItem[] {
   const terms = searchTerms(query);
   const phrase = query.trim().toLowerCase();
   const scored: { item: MaterialItem; score: number; at: number }[] = [];
 
   items.forEach((item, at) => {
+    // A title with nothing under it is not material. A notebook page that was
+    // only drawn on, or a section a document was read into with no notes,
+    // matches on its heading and then tells the tutor nothing — and it would
+    // take the place of something that does.
+    if (!item.body.trim()) return;
     const score = scoreMaterial(item, terms, phrase);
     if (score > 0) scored.push({ item, score, at });
   });
@@ -111,7 +147,19 @@ export function rankMaterial(items: MaterialItem[], query: string, limit: number
     return a.at - b.at;
   });
 
-  return scored.slice(0, Math.max(0, limit)).map((entry) => entry.item);
+  // Decks collect duplicates — a document imported twice, cards made twice
+  // from the same confusion. Six copies of one card would be a full answer's
+  // worth of material saying one thing.
+  const seen = new Set<string>();
+  const kept: MaterialItem[] = [];
+  for (const entry of scored) {
+    const key = sameness(entry.item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(entry.item);
+    if (kept.length >= Math.max(0, limit)) break;
+  }
+  return kept;
 }
 
 /** How much of one piece of material is worth putting in front of the tutor. */

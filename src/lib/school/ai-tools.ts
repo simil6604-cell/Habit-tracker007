@@ -306,7 +306,7 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
       description:
         "Search everything this student has in the app — the notes a document was read into, the pages of their notebook, the cards in their deck, and the things they marked as not understood — and read back the pieces that are about a given thing. Use it BEFORE explaining anything that could be in their own material: their slides have their teacher's definitions, their examples and the exact wording the exam board wants, and an explanation from your own knowledge that contradicts their notes is worse than no explanation. Use it when they say 'explain this', 'what does this mean', 'test me on this' or name a topic at all. If it finds nothing, say so and answer from your own knowledge.",
       schema: objectSchema({
-        about: requiredString("What to look for, in content words — 'opportunity cost', 'price elasticity of demand', 'the four factors of production'. Not the whole question."),
+        about: requiredString("What to look for, in content words — 'opportunity cost', 'price elasticity of demand', 'the four factors of production'. Not the whole question. Search in the language their material is written in, which is the language of their lessons, even when they asked you in another one: a question in German about their English economics notes is looked up in English."),
         subject: optionalString("Narrow it to one subject, as the student calls it. Null to search everything, which is usually right."),
       }),
       async run(input) {

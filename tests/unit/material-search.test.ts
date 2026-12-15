@@ -88,6 +88,42 @@ describe("ranking what they have against what they asked", () => {
     expect(rankMaterial(items, "osmosis", 2).map((i) => i.kind)).toEqual(["notes", "card"]);
   });
 
+  it("finds the singular when they ask in the plural", () => {
+    // Found by searching a real account: a card reading "What is an enzyme?"
+    // came back for "enzyme" and not for "enzymes", and students ask in the
+    // plural. The other direction was already covered by substring matching.
+    const items = [card("What is an enzyme?", "A biological catalyst.")];
+    expect(rankMaterial(items, "explain enzymes", 3)).toHaveLength(1);
+    expect(rankMaterial([page("Elasticity of demand", "PED")], "elasticities", 3)).toHaveLength(1);
+    expect(rankMaterial([notes("Indirect taxes", "A tax on a good")], "taxes", 3)).toHaveLength(1);
+  });
+
+  it("does not let a trimmed ending match something else", () => {
+    // "gas" must not become "ga" and drag in anything with those letters.
+    expect(rankMaterial([notes("Gabon", "A country")], "gas", 3)).toHaveLength(0);
+    expect(rankMaterial([notes("Busy week", "bus timetable")], "business", 3)).toHaveLength(0);
+  });
+
+  it("sends one copy of a card their deck holds twice", () => {
+    // Found on a real account: the same card four times filled the whole
+    // block, so the tutor was handed one fact four times instead of four.
+    const items = [
+      card("Define PED", "The responsiveness of quantity demanded to a change in price."),
+      card("Define PED", "The responsiveness of quantity demanded to a change in price."),
+      notes("PED", "Elastic when PED is greater than 1."),
+    ];
+    const ranked = rankMaterial(items, "ped", 6);
+    expect(ranked).toHaveLength(2);
+    expect(ranked.map((i) => i.kind)).toEqual(["notes", "card"]);
+  });
+
+  it("drops a title with nothing under it", () => {
+    // A notebook page that was only drawn on matches on its heading and then
+    // has nothing to say — and it would take a slot from something that does.
+    const items = [page("Elasticity — class notes", "   "), card("Elasticity", "PED > 1")];
+    expect(rankMaterial(items, "elasticity", 6).map((i) => i.kind)).toEqual(["card"]);
+  });
+
   it("gives back no more than it was asked for", () => {
     expect(rankMaterial(library, "opportunity cost scarcity elasticity", 2)).toHaveLength(2);
   });
