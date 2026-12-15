@@ -4,7 +4,20 @@ import { useSafeTransition } from "@/lib/hooks/use-safe-transition";
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { format } from "date-fns";
-import { AudioLines, FileText, ImagePlus, Loader2, Mic, MicOff, Send, Trash2, Volume2, VolumeX, X } from "lucide-react";
+import {
+  AudioLines,
+  FileText,
+  GraduationCap,
+  ImagePlus,
+  Loader2,
+  Mic,
+  MicOff,
+  Send,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 import { MessageActions } from "@/components/shared/message-actions";
 import { Button } from "@/components/ui/button";
 import { AIMessageContent } from "@/components/shared/ai-message";
@@ -32,6 +45,8 @@ import {
   type StreamedStudyDocument,
 } from "@/lib/school/school-ai-stream";
 import { continueDocumentImport } from "@/lib/school/document-import-actions";
+import { LESSON_OPENER, sourceLine } from "@/lib/school/daily-lesson";
+import type { LessonState } from "@/lib/school/lesson-run";
 import { useDictationLang } from "@/lib/ai/voice/use-dictation-lang";
 import { DICTATION_LANGS, mismatchedLang } from "@/lib/ai/voice/dictation-lang";
 import { isDocumentPath, MAX_PHOTOS_PER_MESSAGE, PHOTO_ACCEPT } from "@/lib/school/school-ai-photos";
@@ -44,6 +59,7 @@ import {
   deleteSchoolAIMessage,
   getSchoolAIMessages,
   recordChatDocumentRead,
+  todaysLesson,
   listSchoolAIChats,
   renameSchoolAIChat,
   type SchoolAIChatSummary,
@@ -102,6 +118,13 @@ export function SchoolAIPanel({
     progress: number;
     cardCount: number;
   } | null>(null);
+  /**
+   * The one topic today is about, or null when there is nothing to teach yet.
+   *
+   * Named for the day rather than just "lesson": `lessons` next to it is the
+   * recorded class audio, which is a different thing entirely.
+   */
+  const [todayLesson, setTodayLesson] = useState<LessonState | null>(null);
   /** Set when the stream names documents to read, and picked up by the effect below. */
   const [toRead, setToRead] = useState<{ chatId: string; documents: StreamedStudyDocument[] } | null>(null);
   // Read between batches: the batch in flight is paid for, so it finishes.
@@ -173,18 +196,45 @@ export function SchoolAIPanel({
   // The list, and which conversation the messages on screen belong to.
   useEffect(() => {
     startTransition(async () => {
-      const [list, current, recorded] = await Promise.all([
+      const [list, current, recorded, today] = await Promise.all([
         listSchoolAIChats(),
         currentSchoolAIChatId(),
         getLessons(),
+        todaysLesson(),
       ]);
       setChats(list);
       setActiveChatId(current);
       setLessons(recorded);
+      setTodayLesson(today);
     });
     // startTransition here is useSafeTransition's, which is stable across
     // renders; the linter cannot know that the way it knows React's own.
   }, [startTransition]);
+
+  /**
+   * Opens today's lesson, and begins it if it has not begun.
+   *
+   * The opener is sent as the student's turn so the teaching is already under
+   * way when they look — a lesson that opens on an empty box and a cursor is
+   * a lesson nobody starts. The transcript is emptied first because `send`
+   * appends its optimistic bubble to what is on screen, which until this
+   * moment is a different conversation.
+   */
+  function startLesson() {
+    const today = todayLesson;
+    if (!today || pending || uploading) return;
+    setBoardSteps([]);
+    setActiveChatId(today.chatId);
+
+    if (today.started) {
+      startTransition(async () => setMessages(await getSchoolAIMessages(today.chatId)));
+      return;
+    }
+
+    setMessages([]);
+    setTodayLesson({ ...today, started: true });
+    send(LESSON_OPENER, false, today.chatId);
+  }
 
   function openChat(id: string) {
     startTransition(async () => {
@@ -240,7 +290,7 @@ export function SchoolAIPanel({
     setBoardIndex(0);
   }
 
-  function send(text: string, spoken = false) {
+  function send(text: string, spoken = false, to?: string) {
     const trimmed = text.trim();
     if ((!trimmed && staged.length === 0) || pending || uploading) return;
     const photos = staged;
@@ -270,7 +320,10 @@ export function SchoolAIPanel({
      * conversation by the time it lands. Capturing the id anyway means the
      * answer is written where it was asked even if that ever changes.
      */
-    const sentTo = activeChatId;
+    // `to` is for starting today's lesson, which switches conversation and
+    // asks in one go: the state has not caught up by the time this runs, and
+    // the first message of a lesson must land in the lesson.
+    const sentTo = to ?? activeChatId;
     startTransition(async () => {
       /*
        * Nothing thrown in here may escape.
@@ -713,6 +766,39 @@ export function SchoolAIPanel({
           onPick={setBoardIndex}
           speaking={voice.speaking}
         />
+      )}
+
+      {todayLesson && (
+        <div
+          className="mb-2 rounded-xl border border-accent/40 bg-accent/5 px-3 py-2.5"
+          data-testid="todays-lesson"
+        >
+          <div className="flex items-center gap-2">
+            <GraduationCap className="h-4 w-4 shrink-0 text-accent" />
+            <span className="text-xs font-semibold uppercase tracking-wide text-accent">Today&apos;s lesson</span>
+          </div>
+          <div className="mt-1 flex items-start gap-3">
+            {/* The topic wraps rather than truncating: on a phone the one thing
+                this card has to say is what today is about. */}
+            <span className="min-w-0 flex-1 text-sm font-medium">
+              {todayLesson.subjectName ? `${todayLesson.subjectName} · ` : ""}
+              {todayLesson.focus}
+            </span>
+            <Button
+              size="sm"
+              className="shrink-0"
+              onClick={startLesson}
+              disabled={pending || uploading}
+              data-testid="start-lesson"
+            >
+              {todayLesson.started ? "Carry on" : "Teach me"}
+            </Button>
+          </div>
+          <p className="mt-1 text-xs text-muted">
+            Picked {sourceLine(todayLesson.source, todayLesson.detail)}. It teaches it from your own notes and cards,
+            then asks you about it until you can answer without being led.
+          </p>
+        </div>
       )}
 
       {messages.length === 0 ? (

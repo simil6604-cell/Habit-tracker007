@@ -35,6 +35,7 @@ import {
 } from "./chat-documents";
 import { documentTitle, MAX_DOCUMENT_PAGES } from "./document-import";
 import { beginImportFromUpload, uploadPageCount } from "./document-import-run";
+import { lessonBriefFor } from "./lesson-run";
 
 /**
  * Asking the tutor, and writing down what it said.
@@ -207,6 +208,14 @@ export type OpenedTurn = {
   study: StudyDocument[];
   /** And the ones too long even for that, which must not pass in silence. */
   refused: { title: string; pageCount: number }[];
+  /**
+   * The brief, when this conversation is a lesson rather than a chat.
+   *
+   * Empty for an ordinary question. A lesson is the same machinery — the
+   * streaming, the history, the photos, the tools — with one more thing in
+   * the system prompt saying what today's topic is and how to teach it.
+   */
+  lesson: string;
   history: { role: string; content: string; imagePaths: string | null; failed: boolean }[];
 };
 
@@ -231,7 +240,7 @@ export async function answerInChat(
    */
   onText?: (chunk: string) => void
 ): Promise<void> {
-  const { history, question, attach, study, refused } = turn;
+  const { history, question, attach, study, refused, lesson } = turn;
   let reply: string;
   /*
    * Whether what we are about to store is an answer or an apology.
@@ -264,6 +273,9 @@ export async function answerInChat(
       base,
       spoken ? SPOKEN_BOARD_STYLE : "",
       spoken ? speechDirection(expression) : writingDirection(expression),
+      // The lesson's brief before the note about this one message: it is what
+      // the whole conversation is for, and the reading note is about one turn.
+      lesson,
       // Last, because it is about this one message rather than about the
       // student, and because a tutor that claims to have read seventy-seven
       // pages it has not seen is worse than one that says nothing.
@@ -443,6 +455,12 @@ export async function openSchoolAITurn(
 
   // Newest first then reversed: taken ascending with a `take`, the tutor's
   // context would freeze at the first 200 messages ever sent and never move.
+  // Read before the question is written down, because the brief is about the
+  // conversation rather than about this turn — and because it is what makes a
+  // lesson a lesson rather than an ordinary chat that happens to be about
+  // elasticity.
+  const lesson = await lessonBriefFor(userId, chatId);
+
   const history = (
     await prisma.schoolAIMessage.findMany({
       // This conversation only. Without the scope, asking about chemistry
@@ -468,7 +486,7 @@ export async function openSchoolAITurn(
     await prisma.schoolAIUpload.deleteMany({ where: { userId, path: { in: photos } } });
   }
 
-  return { question, photos, attach, study, refused, history };
+  return { question, photos, attach, study, refused, lesson, history };
 }
 
 /** How much of the conversation is kept on screen and available to the tutor. */

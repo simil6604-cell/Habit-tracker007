@@ -192,6 +192,7 @@ model Subject {
   markedPapers    MarkedPaper[]
   podcastEpisodes PodcastEpisode[]
   notebookPages   NotebookPage[]
+  lessons         SchoolAIChat[]
 
   @@index([userId])
 }
@@ -235,6 +236,7 @@ model Topic {
   classRecordings ClassRecording[]
   tutorMessages   TutorMessage[]
   revisionLinks   RevisionLink[]
+  lessons         SchoolAIChat[]
 
   @@index([subjectId])
 }
@@ -896,11 +898,28 @@ model SchoolAIChat {
   // shown in the meantime — stored nowhere, so renaming is never a fight
   // with something the app wrote.
   title     String?
+  // CHAT | LESSON. A lesson is the same conversation with a different brief:
+  // one topic for the day, taught and then asked about. Made a kind of chat
+  // rather than a second feature so it inherits the streaming, the history,
+  // the photos and the tools rather than growing a second copy of each.
+  kind      String            @default("CHAT")
+  // The day the lesson is for, at the start of that day — one lesson a day,
+  // found again by this rather than by guessing from updatedAt.
+  lessonDate     DateTime?
+  // What it is teaching, and where that came from.
+  lessonFocus    String?
+  lessonDetail   String?
+  lessonSource   String? // plan | review | weakest
+  lessonSubjectId String?
+  lessonSubject   Subject? @relation(fields: [lessonSubjectId], references: [id], onDelete: SetNull)
+  lessonTopicId   String?
+  lessonTopic     Topic?   @relation(fields: [lessonTopicId], references: [id], onDelete: SetNull)
   createdAt DateTime          @default(now())
   updatedAt DateTime          @updatedAt
   messages  SchoolAIMessage[]
 
   @@index([userId, updatedAt])
+  @@index([userId, kind, lessonDate])
 }
 
 model SchoolAIMessage {

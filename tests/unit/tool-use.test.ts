@@ -149,6 +149,7 @@ describe("the school tutor's tools", () => {
       "add_homework",
       "archive_study_plan",
       "log_confusion",
+      "look_up_my_notes",
       "make_flashcards",
       "make_podcast",
       "make_study_plan",

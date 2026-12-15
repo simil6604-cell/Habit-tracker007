@@ -16,6 +16,7 @@ import {
 } from "./school-ai-run";
 import { chatLabel, cleanChatTitle } from "./chat-titles";
 import { writeImportNotebookPage } from "./document-import-run";
+import { lessonBriefFor, openTodaysLesson, type LessonState } from "./lesson-run";
 
 export type SchoolAIMessageEntry = {
   id: string;
@@ -237,7 +238,16 @@ export async function editSchoolAIMessage(
   await answerInChat(
     userId,
     message.chatId,
-    { question: trimmed, photos, attach, study: [], refused: [], history },
+    {
+      question: trimmed,
+      photos,
+      attach,
+      study: [],
+      refused: [],
+      // A question edited inside a lesson is still inside that lesson.
+      lesson: await lessonBriefFor(userId, message.chatId),
+      history,
+    },
     false
   );
   for (const page of SCHOOL_PAGES) revalidatePath(page);
@@ -495,4 +505,16 @@ export async function recordChatDocumentRead(chatId: string, importId: string): 
   revalidatePath("/school/documents");
 
   return getSchoolAIMessages(chatId);
+}
+
+/**
+ * Today's lesson: the one topic the app is teaching and testing today.
+ *
+ * Made on the first look of the day rather than by a schedule — this app has
+ * no cron and a student who does not open it on Sunday does not want six
+ * lessons waiting on Monday. Null when there is genuinely nothing to teach,
+ * which the panel turns into a line about adding a subject.
+ */
+export async function todaysLesson(): Promise<LessonState | null> {
+  return openTodaysLesson(await requireUserId());
 }

@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db/prisma";
 import { EPISODE_LENGTHS, writeEpisode } from "./podcast-episode";
 import { formatLength, NEW_EPISODE_STYLE } from "./podcast";
 import { archiveExamPlans, buildExamPlan } from "./exam-plan-build";
+import { studyMaterialBlock } from "./study-material";
 import {
   objectSchema,
   optionalString,
@@ -297,6 +298,39 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
         record(`Made ${rows.length} flashcard${rows.length === 1 ? "" : "s"}${where ? ` on ${where}` : ""}`);
         return ok(
           `Written. ${rows.length} card${rows.length === 1 ? "" : "s"}${where ? ` on ${where}` : ""} are in their deck and the first review is due today.`
+        );
+      },
+    },
+    {
+      name: "look_up_my_notes",
+      description:
+        "Search everything this student has in the app — the notes a document was read into, the pages of their notebook, the cards in their deck, and the things they marked as not understood — and read back the pieces that are about a given thing. Use it BEFORE explaining anything that could be in their own material: their slides have their teacher's definitions, their examples and the exact wording the exam board wants, and an explanation from your own knowledge that contradicts their notes is worse than no explanation. Use it when they say 'explain this', 'what does this mean', 'test me on this' or name a topic at all. If it finds nothing, say so and answer from your own knowledge.",
+      schema: objectSchema({
+        about: requiredString("What to look for, in content words — 'opportunity cost', 'price elasticity of demand', 'the four factors of production'. Not the whole question."),
+        subject: optionalString("Narrow it to one subject, as the student calls it. Null to search everything, which is usually right."),
+      }),
+      async run(input) {
+        const about = readString(input, "about", 200);
+        if (!about) return failed("Say what to look for.");
+
+        const named = readString(input, "subject", 80);
+        const { subject, subjects } = await findSubject(userId, named);
+        if (named && !subject) {
+          return failed(`No subject called "${named}". This student takes: ${subjectList(subjects)}. Try one of those, or send null to search everything.`);
+        }
+
+        const found = await studyMaterialBlock(userId, { about, subjectId: subject?.id ?? null });
+        if (!found) {
+          const where = subject ? ` under ${subject.name}` : "";
+          return ok(
+            `Nothing${where} about "${about}" — they have not imported or written anything on it. Say so in a line, then explain it yourself, and offer to make them cards on it.`
+          );
+        }
+        // Not recorded in "Done in your app": reading is not doing, and a
+        // line saying the tutor looked something up under every answer would
+        // be noise on top of the answer it already gave.
+        return ok(
+          `Their own material on "${about}" follows. Explain from THIS — their definitions, their examples, their wording — and say where it came from.\n\n${found}`
         );
       },
     },
