@@ -81,7 +81,11 @@ describe("a failed answer is not part of the conversation", () => {
 
     const sent = buildSchoolAITurns(chatContextTurns(history));
 
-    expect(sent.at(-1)).toEqual({ role: "assistant", content: "Competitive inhibitors bind the active site." });
+    expect(sent.at(-1)).toEqual({
+      role: "assistant",
+      content: "Competitive inhibitors bind the active site.",
+      imagePaths: [],
+    });
   });
 
   it("leaves the student's own question in, even though its answer failed", () => {
@@ -113,7 +117,9 @@ describe("the gap a dropped message leaves cannot break the request", () => {
     const sent = buildSchoolAITurns(chatContextTurns(history));
 
     expect(rolesAlternate(sent)).toBe(true);
-    expect(sent).toEqual([{ role: "user", content: "First question\n\nSecond question\n\nThird question" }]);
+    expect(sent).toEqual([
+      { role: "user", content: "First question\n\nSecond question\n\nThird question", imagePaths: [] },
+    ]);
   });
 
   it("alternates through a conversation where only some answers failed", () => {
@@ -130,10 +136,10 @@ describe("the gap a dropped message leaves cannot break the request", () => {
 
     expect(rolesAlternate(sent)).toBe(true);
     expect(sent).toEqual([
-      { role: "user", content: "One" },
-      { role: "assistant", content: "Answer one" },
-      { role: "user", content: "Two\n\nThree" },
-      { role: "assistant", content: "Answer three" },
+      { role: "user", content: "One", imagePaths: [] },
+      { role: "assistant", content: "Answer one", imagePaths: [] },
+      { role: "user", content: "Two\n\nThree", imagePaths: [] },
+      { role: "assistant", content: "Answer three", imagePaths: [] },
     ]);
   });
 
@@ -147,10 +153,10 @@ describe("the gap a dropped message leaves cannot break the request", () => {
     const sent = buildSchoolAITurns(chatContextTurns(history));
 
     expect(rolesAlternate(sent)).toBe(true);
-    expect(sent).toEqual([{ role: "user", content: "A question\n\nAnother question" }]);
+    expect(sent).toEqual([{ role: "user", content: "A question\n\nAnother question", imagePaths: [] }]);
   });
 
-  it("keeps the photo note when a question is joined to the next one", () => {
+  it("keeps the photo with the question when it is joined to the next one", () => {
     const history: StoredChatMessage[] = [
       message("USER", "What's wrong with this working?", { imagePaths: JSON.stringify(["/uploads/a.jpg"]) }),
       message("ASSISTANT", OUT_OF_CREDIT, { failed: true }),
@@ -159,7 +165,15 @@ describe("the gap a dropped message leaves cannot break the request", () => {
 
     const sent = buildSchoolAITurns(chatContextTurns(history));
 
-    expect(sent[0].content).toBe("[sent 1 photo] What's wrong with this working?\n\nStill there?");
+    expect(sent).toEqual([
+      {
+        role: "user",
+        content: "What's wrong with this working?\n\nStill there?",
+        // The picture travels with the joined turn rather than being
+        // described in words: it is within the budget, so it is re-sent.
+        imagePaths: ["/uploads/a.jpg"],
+      },
+    ]);
   });
 
   it("changes nothing about an ordinary conversation", () => {
@@ -171,10 +185,10 @@ describe("the gap a dropped message leaves cannot break the request", () => {
     ];
 
     expect(buildSchoolAITurns(chatContextTurns(history))).toEqual([
-      { role: "user", content: "One" },
-      { role: "assistant", content: "Answer one" },
-      { role: "user", content: "Two" },
-      { role: "assistant", content: "Answer two" },
+      { role: "user", content: "One", imagePaths: [] },
+      { role: "assistant", content: "Answer one", imagePaths: [] },
+      { role: "user", content: "Two", imagePaths: [] },
+      { role: "assistant", content: "Answer two", imagePaths: [] },
     ]);
   });
 });
@@ -183,12 +197,12 @@ describe("the gap a dropped message leaves cannot break the request", () => {
  * The half the pure functions above cannot see.
  *
  * `chatContextTurns` only works if something sets the flag, and that happens
- * in a `"use server"` module whose every import reaches for a database. The
- * two branches that produce a non-answer are read out of the source instead,
- * so the day a third one is added without the flag, this says so.
+ * in a module whose every import reaches for a database. The two branches
+ * that produce a non-answer are read out of the source instead, so the day a
+ * third one is added without the flag, this says so.
  */
 describe("the action marks a non-answer as one", () => {
-  const source = readFileSync(path.join(process.cwd(), "src/lib/school/school-ai-actions.ts"), "utf8");
+  const source = readFileSync(path.join(process.cwd(), "src/lib/school/school-ai-run.ts"), "utf8");
 
   it("stores the flag with the message", () => {
     expect(source).toMatch(/schoolAIMessage\.create\(\{\s*data:\s*\{[^}]*role:\s*"ASSISTANT"[^}]*failed[^}]*\}/);

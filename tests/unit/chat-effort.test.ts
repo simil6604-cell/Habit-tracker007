@@ -36,7 +36,7 @@ describe("which call sites ask for it", () => {
     readFileSync(path.join(__dirname, "..", "..", "src", "lib", file), "utf8");
 
   it("the school chat does", () => {
-    expect(read("school/school-ai-actions.ts")).toContain("effort: CHAT_EFFORT");
+    expect(read("school/school-ai-run.ts")).toContain("effort: CHAT_EFFORT");
   });
 
   it("the work worth waiting for does not", () => {

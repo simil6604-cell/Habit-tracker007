@@ -92,6 +92,68 @@ function refusal(status: number, message: string): Record<string, unknown> {
   return { __status: status, __body: { type: "error", error: { type: "invalid_request_error", message } } };
 }
 
+/**
+ * The same reply, sent the way the API sends a streamed one.
+ *
+ * Worth the forty lines: streaming is not a flag on the request, it is a
+ * different wire format with its own events per block, and "it works
+ * unstreamed" proves nothing about it. The text is deliberately cut into
+ * small pieces so a test can show the app receiving a sentence in parts
+ * rather than in one go.
+ */
+function asServerSentEvents(reply: Record<string, unknown>): string {
+  const content = (reply.content ?? []) as Record<string, unknown>[];
+  const out: string[] = [];
+  const send = (type: string, data: Record<string, unknown>) =>
+    out.push(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+
+  send("message_start", {
+    message: { ...reply, content: [], usage: { input_tokens: 10, output_tokens: 0 } },
+  });
+
+  content.forEach((block, index) => {
+    if (block.type === "text") {
+      send("content_block_start", { index, content_block: { type: "text", text: "" } });
+      // Three characters at a time, so "arrived in pieces" is a thing a test
+      // can actually observe.
+      const text = String(block.text ?? "");
+      for (let at = 0; at < text.length; at += 3) {
+        send("content_block_delta", {
+          index,
+          delta: { type: "text_delta", text: text.slice(at, at + 3) },
+        });
+      }
+    } else if (block.type === "thinking") {
+      send("content_block_start", { index, content_block: { type: "thinking", thinking: "" } });
+      send("content_block_delta", {
+        index,
+        delta: { type: "thinking_delta", thinking: String(block.thinking ?? "") },
+      });
+      send("content_block_delta", {
+        index,
+        delta: { type: "signature_delta", signature: String(block.signature ?? "") },
+      });
+    } else if (block.type === "tool_use") {
+      send("content_block_start", {
+        index,
+        content_block: { type: "tool_use", id: block.id, name: block.name, input: {} },
+      });
+      send("content_block_delta", {
+        index,
+        delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input ?? {}) },
+      });
+    }
+    send("content_block_stop", { index });
+  });
+
+  send("message_delta", {
+    delta: { stop_reason: reply.stop_reason ?? "end_turn", stop_sequence: null },
+    usage: { output_tokens: 8 },
+  });
+  send("message_stop", {});
+  return out.join("");
+}
+
 beforeAll(async () => {
   server = createServer((req, res) => {
     let raw = "";
@@ -111,8 +173,16 @@ beforeAll(async () => {
         res.end(JSON.stringify(next.__body));
         return;
       }
+      const reply = next ?? textReply("Der Zellkern steuert die Zelle.");
+      // Streamed back when streaming was asked for, which is what the chat
+      // now does on every turn.
+      if (captured[captured.length - 1]?.body.stream === true) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.end(asServerSentEvents(reply));
+        return;
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(next ?? textReply("Der Zellkern steuert die Zelle.")));
+      res.end(JSON.stringify(reply));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -222,7 +292,16 @@ describe("the request this app sends", () => {
     expect(request.body.messages).toEqual([
       { role: "user", content: "Was ist Osmose?" },
       { role: "assistant", content: "Wasser wandert zur höheren Konzentration." },
-      { role: "user", content: "Was macht der Zellkern?" },
+      // The newest message is marked cacheable, so the next turn — whose
+      // history ends exactly here — reads the whole conversation back
+      // instead of paying for it again. Marking a block means sending it
+      // as a block, which is why this one is a list and the others are not.
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Was macht der Zellkern?", cache_control: { type: "ephemeral" } },
+        ],
+      },
     ]);
   });
 
@@ -631,5 +710,128 @@ describe("when the API refuses the request", () => {
       refusal(401, "invalid x-api-key"),
     ]).catch((err: Error) => err.message);
     expect(error).toMatch(/Re-paste ANTHROPIC_API_KEY/);
+  });
+});
+
+/**
+ * Pictures the student sent earlier in the same conversation.
+ *
+ * They used to be named and left behind — the history said "[sent 3 photos]"
+ * and nothing else — so "which one did I get the units wrong on?" four turns
+ * later was asked of a model that had never seen any of them. It read like
+ * the tutor forgetting, because that is exactly what it was.
+ */
+describe("a past turn carries its photos", () => {
+  const picture = { base64: "QUJD", mediaType: "image/png" as const };
+
+  it("sends them as image blocks, before the words they belong to", async () => {
+    const { request } = await ask(
+      { ANTHROPIC_API_KEY: FAKE_KEY },
+      {
+        turns: [
+          { role: "user", content: "Mark this for me", images: [picture] },
+          { role: "assistant", content: "You lost a mark on the units." },
+        ],
+      }
+    );
+
+    const [first] = request.body.messages as { role: string; content: unknown }[];
+    expect(first).toEqual({
+      role: "user",
+      content: [
+        { type: "image", source: { type: "base64", media_type: "image/png", data: "QUJD" } },
+        { type: "text", text: "Mark this for me" },
+      ],
+    });
+  });
+
+  it("leaves a turn that had none exactly as it was", async () => {
+    const { request } = await ask(
+      { ANTHROPIC_API_KEY: FAKE_KEY },
+      { turns: [{ role: "user", content: "Explain osmosis" }, { role: "assistant", content: "Water moves…" }] }
+    );
+    const messages = request.body.messages as { role: string; content: unknown }[];
+    expect(messages[0]).toEqual({ role: "user", content: "Explain osmosis" });
+  });
+
+  it("drops a malformed picture rather than sending half an image block", async () => {
+    // A half-built image block is refused by the API with an error that names
+    // no caller, so anything that is not a base64 string never leaves here.
+    const { request } = await ask(
+      { ANTHROPIC_API_KEY: FAKE_KEY },
+      { turns: [{ role: "user", content: "Look", images: [{ base64: 7 }, { mediaType: "image/png" }] }] }
+    );
+    expect((request.body.messages as { content: unknown }[])[0].content).toBe("Look");
+  });
+});
+
+/**
+ * The answer arriving as it is written.
+ *
+ * Nothing about the request or the reply changes — same model, same prompt,
+ * same thinking. What changes is that the first words appear in a second
+ * instead of in thirty, which was the whole of the difference between this
+ * chat and talking to Claude.
+ */
+describe("streamed answers", () => {
+  it("asks the API to stream, and hands over the pieces as they land", async () => {
+    const pieces: string[] = [];
+    const { text, request } = await ask(
+      { ANTHROPIC_API_KEY: FAKE_KEY },
+      { onText: (chunk: string) => pieces.push(chunk) },
+      [textReply("Der Zellkern steuert die Zelle.")]
+    );
+
+    expect(request.body.stream).toBe(true);
+    expect(text).toBe("Der Zellkern steuert die Zelle.");
+    // In pieces, not in one go — otherwise this passes against a provider
+    // that waits for the whole reply and then calls back once.
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces.join("")).toBe("Der Zellkern steuert die Zelle.");
+  });
+
+  it("does not stream when nobody is watching the words arrive", async () => {
+    const { request } = await ask({ ANTHROPIC_API_KEY: FAKE_KEY });
+    expect(request.body.stream).toBeUndefined();
+  });
+
+  it("keeps what it said before a tool call, so the screen and the record agree", async () => {
+    // Streamed, the student watches "right, adding that" appear. Stored, it
+    // used to vanish: only the last round's text was kept. A sentence that
+    // appears and then is not there is a bug report every time.
+    const saidThenCalled = {
+      id: "msg_stub_mixed",
+      type: "message",
+      role: "assistant",
+      model: "stub",
+      content: [
+        { type: "text", text: "Right, that goes in." },
+        { type: "tool_use", id: "toolu_1", name: "add_exam", input: { title: "Biology Paper 2" } },
+      ],
+      stop_reason: "tool_use",
+      usage: { input_tokens: 10, output_tokens: 8 },
+    };
+    const adder = {
+      name: "add_exam",
+      description: "Puts an exam in the student's app.",
+      schema: {
+        type: "object" as const,
+        properties: { title: { type: "string", description: "What it is" } },
+        required: ["title"],
+        additionalProperties: false as const,
+      },
+      run: async () => ({ ok: true, message: "Added." }),
+    };
+
+    const pieces: string[] = [];
+    const { text } = await ask(
+      { ANTHROPIC_API_KEY: FAKE_KEY },
+      { tools: [adder], onText: (chunk: string) => pieces.push(chunk) },
+      [saidThenCalled, textReply("It's on the 4th of June.")]
+    );
+
+    expect(text).toBe("Right, that goes in.\n\nIt's on the 4th of June.");
+    // Which is exactly what was streamed, in the same order.
+    expect(pieces.join("")).toBe("Right, that goes in.It's on the 4th of June.");
   });
 });

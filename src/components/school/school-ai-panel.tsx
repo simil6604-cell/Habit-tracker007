@@ -26,6 +26,7 @@ import { MAX_EDIT_CHARS } from "@/lib/school/school-ai";
 import { clientFailureMessage } from "@/lib/utils/action-error";
 import { ThinkingTimer } from "@/components/shared/thinking-timer";
 import { shrinkPhoto } from "@/lib/school/shrink-photo";
+import { SchoolAIStreamError, streamSchoolAIMessage } from "@/lib/school/school-ai-stream";
 import { useDictationLang } from "@/lib/ai/voice/use-dictation-lang";
 import { DICTATION_LANGS, mismatchedLang } from "@/lib/ai/voice/dictation-lang";
 import { isDocumentPath, MAX_PHOTOS_PER_MESSAGE, PHOTO_ACCEPT } from "@/lib/school/school-ai-photos";
@@ -41,7 +42,6 @@ import {
   renameSchoolAIChat,
   type SchoolAIChatSummary,
   discardSchoolAIPhoto,
-  sendSchoolAIMessage,
   uploadSchoolAIPhotos,
   type SchoolAIMessageEntry,
 } from "@/lib/school/school-ai-actions";
@@ -69,6 +69,16 @@ export function SchoolAIPanel({
   expression?: string;
 }) {
   const [messages, setMessages] = useState<SchoolAIMessageEntry[]>(initialMessages);
+  /*
+   * The answer being written right now, or null when none is.
+   *
+   * It is deliberately not a message in the list: it has no id, it is not
+   * on the record yet, and it must not be editable or deletable while it is
+   * still arriving. The moment it is finished the conversation is reloaded
+   * and the real stored reply takes its place — which is also what brings
+   * the "Done in your app" lines with it.
+   */
+  const [streamed, setStreamed] = useState<string | null>(null);
   const [input, setInput] = useState("");
   // Photos already on the server but not yet attached to a message.
   const [staged, setStaged] = useState<string[]>([]);
@@ -158,8 +168,14 @@ export function SchoolAIPanel({
   }
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages, pending]);
+    // "auto" while words are arriving: a smooth scroll restarted thirty times
+    // a second never reaches the bottom, so the line being written sits just
+    // off the screen.
+    scrollRef.current?.scrollTo({
+      top: scrollRef.current.scrollHeight,
+      behavior: streamed === null ? "smooth" : "auto",
+    });
+  }, [messages, pending, streamed]);
 
   // Dictation fills the box you'd type in, so a misheard word is fixable before
   // it is sent. Only while listening: a final result can land just after Stop.
@@ -243,15 +259,41 @@ export function SchoolAIPanel({
        * again without being typed again.
        */
       try {
-        setMessages(await sendSchoolAIMessage(trimmed, photos, spoken, sentTo ?? undefined));
+        /*
+         * Streamed, so the answer appears as it is written rather than all
+         * at once when it is finished. Empty string rather than null from
+         * here on: that is what tells the transcript to show a reply bubble
+         * with nothing in it yet instead of the thinking timer.
+         */
+        setStreamed("");
+        const { chatId, problem } = await streamSchoolAIMessage(
+          { content: trimmed, imagePaths: photos, spoken, chatId: sentTo ?? undefined },
+          (text) => setStreamed((prev) => `${prev ?? ""}${text}`)
+        );
+        setStreamed(null);
+        // Where it actually landed. Normally the conversation it was asked
+        // in; the first question of a brand new session has none until the
+        // server picks one.
+        const landed = chatId ?? sentTo ?? undefined;
+        if (chatId && chatId !== sentTo) setActiveChatId(chatId);
+        setMessages(await getSchoolAIMessages(landed));
         // The list orders by recent activity, and this conversation just had
         // some — and may have just earned its name from this very question.
         setChats(await listSchoolAIChats());
-      } catch {
+        if (problem) setNotice(problem);
+      } catch (err) {
+        setStreamed(null);
         setMessages((prev) => prev.filter((m) => !m.id.startsWith("pending-")));
         setInput(trimmed);
         setStaged(photos);
-        setNotice(clientFailureMessage("That question"));
+        /*
+         * Only a refusal this app wrote gets to speak for itself.
+         *
+         * Everything else that lands here is the connection — a tab put to
+         * sleep, a phone in a lift — and the browser's own words for that
+         * are "Failed to fetch", which names nothing a student could act on.
+         */
+        setNotice(err instanceof SchoolAIStreamError ? err.message : clientFailureMessage("That question"));
       }
     });
   }
@@ -698,7 +740,23 @@ export function SchoolAIPanel({
               </span>
             </div>
           ))}
-          {(pending || editPending) && (
+          {streamed !== null && (
+            <div className="group flex flex-col items-start gap-1" data-testid="school-ai-streaming">
+              <div className="max-w-[85%] rounded-2xl bg-surface-muted px-4 py-2.5 text-foreground">
+                {streamed === "" ? (
+                  // Thinking, with nothing written yet. The timer lives in
+                  // the bubble rather than below it so the reply does not
+                  // jump down the screen the instant the first word lands.
+                  <ThinkingTimer label="Reading and thinking…" />
+                ) : (
+                  <SafeRender>
+                    <AIMessageContent content={streamed} />
+                  </SafeRender>
+                )}
+              </div>
+            </div>
+          )}
+          {streamed === null && (pending || editPending) && (
             <ThinkingTimer label={editPending ? "Asking again…" : "Reading and thinking…"} />
           )}
         </div>
