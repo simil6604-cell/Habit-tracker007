@@ -52,29 +52,64 @@ async function attach(page: Page, name: string, pages: number) {
   await expect(page.getByTestId("school-ai-staged")).toBeVisible({ timeout: 30_000 });
 }
 
+/**
+ * Holds every server action on the School page for a moment.
+ *
+ * Needed for one assertion only: with no AI key the reading fails on its
+ * first batch, so the progress strip can come and go inside a single polling
+ * interval. It did exactly that in a full run — passing on its own and
+ * failing among a hundred and forty-four others, which is the signature of a
+ * test watching for something transient. Slowing the batch down makes the
+ * strip's appearance a fact rather than a coincidence.
+ *
+ * The stream itself is a route of its own and is not touched, so the answer
+ * still arrives at full speed.
+ */
+async function slowTheBatches(page: Page, ms: number) {
+  await page.route(
+    (url) => url.pathname === "/school",
+    async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      return route.continue();
+    }
+  );
+}
+
 test("a whole unit of slides is read into notes and cards, not into the question", async ({ page }) => {
+  // Several deliberately slowed server actions; see slowTheBatches.
+  test.setTimeout(180_000);
   await register(page);
   await page.goto("/school#school-ai");
 
   await attach(page, "Unit 1 - Basic economic ideas.pdf", 77);
   await page.fill('input[name="message"]', "make notes and cards from this");
+  await slowTheBatches(page, 2_000);
   await page.locator('form:has(input[name="message"])').getByRole("button", { name: "Send" }).click();
 
-  // It says what it is doing with it, by the name the student gave the file.
+  const transcript = page.getByTestId("school-ai-messages");
+
+  // The reply itself says what is being done with it, by the name the
+  // student gave the file — and that is written down, so it is still there
+  // tomorrow rather than only while the strip is up.
+  await expect(transcript).toContainText("Reading this into your notes and cards", { timeout: 90_000 });
+  await expect(transcript).toContainText("Unit 1 - Basic economic ideas");
+  await expect(transcript).toContainText("77 pages");
+
+  // And it happens in front of them while it runs.
   const reading = page.getByTestId("school-ai-reading");
   await expect(reading).toBeVisible({ timeout: 60_000 });
   await expect(reading).toContainText("Unit 1 - Basic economic ideas");
   await expect(reading).toContainText("77 pages");
 
-  // And it ends, with the conversation told how — rather than the strip
+  // Then it ends, with the conversation told how — rather than the strip
   // sitting there for ever or vanishing without a word.
   await expect(reading).toBeHidden({ timeout: 90_000 });
-  const transcript = page.getByTestId("school-ai-messages");
-  await expect(transcript).toContainText("Unit 1 - Basic economic ideas", { timeout: 30_000 });
-  await expect(transcript).toContainText(/couldn.t be read/i);
+  await expect(transcript).toContainText(/couldn.t be read/i, { timeout: 30_000 });
   await expect(transcript).toContainText(/no AI service is connected/i);
 
   // It is on the Documents page too, where it can be carried on.
+  await page.unroute("**/*");
   await page.goto("/school/documents");
   await expect(page.getByText("Unit 1 - Basic economic ideas").first()).toBeVisible({ timeout: 30_000 });
 });
