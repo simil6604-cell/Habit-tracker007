@@ -210,6 +210,8 @@ async function wipe(tx: Prisma.TransactionClient, userId: string): Promise<void>
   // one of them to null on the way to deleting them anyway.
   await tx.podcastEpisode.deleteMany({ where: { userId } });
   await tx.planCheck.deleteMany({ where: { userId } });
+  // Before the folders they are filed in, for the reason above.
+  await tx.notebookPage.deleteMany({ where: { userId } });
   await tx.librarySection.deleteMany({ where: { userId } });
   await tx.libraryFolder.deleteMany({ where: { userId } });
   await tx.revisionLink.deleteMany({ where: { userId } });
@@ -455,6 +457,23 @@ export async function restoreBackup(userId: string, archive: Buffer): Promise<Re
     }
 
     /**
+     * Notebook pages come after subjects and after the library folders,
+     * because a page can be filed under either. One whose subject, folder or
+     * section did not survive is kept and simply unfiled: what somebody wrote
+     * by hand is the one thing in a backup that cannot be made again, and
+     * losing a page because a folder was renamed away would be the app
+     * throwing out exactly that.
+     */
+    for (const entry of rows(data.notebookPages)) {
+      const row = scalars(entry, owned);
+      if (!row) continue;
+      if (row.subjectId != null && !link(row, "subjectId")) row.subjectId = null;
+      if (row.folderId != null && !link(row, "folderId")) row.folderId = null;
+      if (row.sectionId != null && !link(row, "sectionId")) row.sectionId = null;
+      await create((r) => tx.notebookPage.create({ data: r as never }), withNewId(row));
+    }
+
+    /**
      * Marked papers come after subjects, because a paper remembers which
      * subject it belongs to. A paper whose subject did not survive is kept and
      * simply unattached — the questions, the answers and the analysis are the
@@ -496,6 +515,10 @@ export async function restoreBackup(userId: string, archive: Buffer): Promise<Re
       const row = scalars(entry, owned);
       if (!row) continue;
       if (row.subjectId != null && !link(row, "subjectId")) row.subjectId = null;
+      // Notebook pages are written before this loop, so the page an import's
+      // notes went to is already under its new id. If it did not survive, the
+      // import simply has no page.
+      if (row.notebookPageId != null && !link(row, "notebookPageId")) row.notebookPageId = null;
       const oldId = typeof row.id === "string" ? row.id : null;
       const importRow = withNewId(row);
       await create((r) => tx.documentImport.create({ data: r as never }), importRow);

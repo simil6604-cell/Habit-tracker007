@@ -33,7 +33,7 @@ export function preview(value: string | null | undefined): string {
  * and how many of each kind there are. The page around it does the fetching.
  */
 
-export type LibraryType = "FLASHCARD" | "NOTE" | "RECORDING";
+export type LibraryType = "FLASHCARD" | "NOTE" | "RECORDING" | "PAGE";
 
 export type LibraryItem = {
   id: string;
@@ -61,6 +61,9 @@ export const LIBRARY_TABS: { value: "ALL" | LibraryType; label: string }[] = [
   // tab for something that can never have anything in it is a dead end with a
   // label on it.
   { value: "RECORDING", label: "Recordings" },
+  // The pages written by hand in the notebook. They are made somewhere else
+  // and found here, which is the whole arrangement this file describes.
+  { value: "PAGE", label: "Pages" },
 ];
 
 export type LibrarySort = "NEWEST" | "OLDEST" | "TITLE";
@@ -122,7 +125,7 @@ export type LibraryCounts = Record<"ALL" | LibraryType, number>;
  * makes people stop trusting the rest of the screen.
  */
 export function countsByType(items: LibraryItem[]): LibraryCounts {
-  const counts: LibraryCounts = { ALL: items.length, FLASHCARD: 0, NOTE: 0, RECORDING: 0 };
+  const counts: LibraryCounts = { ALL: items.length, FLASHCARD: 0, NOTE: 0, RECORDING: 0, PAGE: 0 };
   for (const item of items) counts[item.type]++;
   return counts;
 }
@@ -196,18 +199,18 @@ export function parseFolderName(raw: unknown): FolderNameResult {
   return { ok: true, name };
 }
 
-export type LibraryTable = "flashcard" | "note" | "log" | "recording";
+export type LibraryTable = "flashcard" | "note" | "log" | "recording" | "page";
 
 /**
  * The item ids the library hands out are prefixed — "flashcard-abc" — because
- * four tables can each produce an id and one page needs them unique.
+ * five tables can each produce an id and one page needs them unique.
  *
  * This turns one back into a table and a row id, and refuses anything whose
  * shape it does not recognise rather than guessing: the id goes on to pick
  * which table gets written to.
  */
 export function splitLibraryItemId(itemId: string): { table: LibraryTable; id: string } | null {
-  const match = /^(flashcard|note|log|recording)-([A-Za-z0-9_-]+)$/.exec(itemId);
+  const match = /^(flashcard|note|log|recording|page)-([A-Za-z0-9_-]+)$/.exec(itemId);
   if (!match) return null;
   return { table: match[1] as LibraryTable, id: match[2] };
 }

@@ -95,11 +95,11 @@ describe("countsByType", () => {
       item({ type: "NOTE" }),
       item({ type: "RECORDING" }),
     ]);
-    expect(counts).toEqual({ ALL: 4, FLASHCARD: 2, NOTE: 1, RECORDING: 1 });
+    expect(counts).toEqual({ ALL: 4, FLASHCARD: 2, NOTE: 1, RECORDING: 1, PAGE: 0 });
   });
 
   it("is all zeros for an empty library, not undefined", () => {
-    expect(countsByType([])).toEqual({ ALL: 0, FLASHCARD: 0, NOTE: 0, RECORDING: 0 });
+    expect(countsByType([])).toEqual({ ALL: 0, FLASHCARD: 0, NOTE: 0, RECORDING: 0, PAGE: 0 });
   });
 });
 
@@ -123,13 +123,13 @@ describe("filterLibrary", () => {
     // saying nothing is there while its list is full.
     const result = filterLibrary(cards, { query: "", type: "FLASHCARD", sort: "NEWEST", folderId: null });
     expect(result.items.map((i) => i.id)).toEqual(["f1", "f2"]);
-    expect(result.counts).toEqual({ ALL: 4, FLASHCARD: 2, NOTE: 1, RECORDING: 1 });
+    expect(result.counts).toEqual({ ALL: 4, FLASHCARD: 2, NOTE: 1, RECORDING: 1, PAGE: 0 });
   });
 
   it("narrows to a folder, and the counts follow the folder", () => {
     const result = filterLibrary(cards, { query: "", type: "ALL", sort: "NEWEST", folderId: "bio" });
     expect(result.items.map((i) => i.id)).toEqual(["n1", "f2"]);
-    expect(result.counts).toEqual({ ALL: 2, FLASHCARD: 1, NOTE: 1, RECORDING: 0 });
+    expect(result.counts).toEqual({ ALL: 2, FLASHCARD: 1, NOTE: 1, RECORDING: 0, PAGE: 0 });
   });
 
   it("finds the things in no folder at all", () => {
@@ -187,6 +187,7 @@ describe("splitLibraryItemId", () => {
     expect(splitLibraryItemId("note-abc123")).toEqual({ table: "note", id: "abc123" });
     expect(splitLibraryItemId("log-abc123")).toEqual({ table: "log", id: "abc123" });
     expect(splitLibraryItemId("recording-abc123")).toEqual({ table: "recording", id: "abc123" });
+    expect(splitLibraryItemId("page-abc123")).toEqual({ table: "page", id: "abc123" });
   });
 
   it("refuses anything it does not recognise, because the table name picks what gets written", () => {

@@ -4,7 +4,20 @@ import { useSafeTransition } from "@/lib/hooks/use-safe-transition";
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { format } from "date-fns";
-import { AudioLines, FileText, ImagePlus, Loader2, Mic, MicOff, Send, Trash2, Volume2, VolumeX, X } from "lucide-react";
+import {
+  AudioLines,
+  FileText,
+  GraduationCap,
+  ImagePlus,
+  Loader2,
+  Mic,
+  MicOff,
+  Send,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 import { MessageActions } from "@/components/shared/message-actions";
 import { Button } from "@/components/ui/button";
 import { AIMessageContent } from "@/components/shared/ai-message";
@@ -26,6 +39,14 @@ import { MAX_EDIT_CHARS } from "@/lib/school/school-ai";
 import { clientFailureMessage } from "@/lib/utils/action-error";
 import { ThinkingTimer } from "@/components/shared/thinking-timer";
 import { shrinkPhoto } from "@/lib/school/shrink-photo";
+import {
+  SchoolAIStreamError,
+  streamSchoolAIMessage,
+  type StreamedStudyDocument,
+} from "@/lib/school/school-ai-stream";
+import { continueDocumentImport } from "@/lib/school/document-import-actions";
+import { LESSON_OPENER, sourceLine } from "@/lib/school/daily-lesson";
+import type { LessonState } from "@/lib/school/lesson-run";
 import { useDictationLang } from "@/lib/ai/voice/use-dictation-lang";
 import { DICTATION_LANGS, mismatchedLang } from "@/lib/ai/voice/dictation-lang";
 import { isDocumentPath, MAX_PHOTOS_PER_MESSAGE, PHOTO_ACCEPT } from "@/lib/school/school-ai-photos";
@@ -37,11 +58,12 @@ import {
   deleteSchoolAIChat,
   deleteSchoolAIMessage,
   getSchoolAIMessages,
+  recordChatDocumentRead,
+  todaysLesson,
   listSchoolAIChats,
   renameSchoolAIChat,
   type SchoolAIChatSummary,
   discardSchoolAIPhoto,
-  sendSchoolAIMessage,
   uploadSchoolAIPhotos,
   type SchoolAIMessageEntry,
 } from "@/lib/school/school-ai-actions";
@@ -69,6 +91,44 @@ export function SchoolAIPanel({
   expression?: string;
 }) {
   const [messages, setMessages] = useState<SchoolAIMessageEntry[]>(initialMessages);
+  /*
+   * The answer being written right now, or null when none is.
+   *
+   * It is deliberately not a message in the list: it has no id, it is not
+   * on the record yet, and it must not be editable or deletable while it is
+   * still arriving. The moment it is finished the conversation is reloaded
+   * and the real stored reply takes its place — which is also what brings
+   * the "Done in your app" lines with it.
+   */
+  const [streamed, setStreamed] = useState<string | null>(null);
+  /*
+   * A long document being read, a batch of pages at a time.
+   *
+   * Driven from here rather than from the server for the same reason the
+   * Documents page drives it: seventy-seven pages is four requests and
+   * several minutes, and a server action that long is a request the host
+   * gives up on halfway through with nothing to show. Out here each request
+   * is short, every batch that lands is saved, and closing the tab stops the
+   * reading instead of wasting it — it carries on from the page it reached.
+   */
+  const [reading, setReading] = useState<{
+    title: string;
+    pageCount: number;
+    nextPage: number;
+    progress: number;
+    cardCount: number;
+  } | null>(null);
+  /**
+   * The one topic today is about, or null when there is nothing to teach yet.
+   *
+   * Named for the day rather than just "lesson": `lessons` next to it is the
+   * recorded class audio, which is a different thing entirely.
+   */
+  const [todayLesson, setTodayLesson] = useState<LessonState | null>(null);
+  /** Set when the stream names documents to read, and picked up by the effect below. */
+  const [toRead, setToRead] = useState<{ chatId: string; documents: StreamedStudyDocument[] } | null>(null);
+  // Read between batches: the batch in flight is paid for, so it finishes.
+  const stopReading = useRef(false);
   const [input, setInput] = useState("");
   // Photos already on the server but not yet attached to a message.
   const [staged, setStaged] = useState<string[]>([]);
@@ -136,18 +196,45 @@ export function SchoolAIPanel({
   // The list, and which conversation the messages on screen belong to.
   useEffect(() => {
     startTransition(async () => {
-      const [list, current, recorded] = await Promise.all([
+      const [list, current, recorded, today] = await Promise.all([
         listSchoolAIChats(),
         currentSchoolAIChatId(),
         getLessons(),
+        todaysLesson(),
       ]);
       setChats(list);
       setActiveChatId(current);
       setLessons(recorded);
+      setTodayLesson(today);
     });
     // startTransition here is useSafeTransition's, which is stable across
     // renders; the linter cannot know that the way it knows React's own.
   }, [startTransition]);
+
+  /**
+   * Opens today's lesson, and begins it if it has not begun.
+   *
+   * The opener is sent as the student's turn so the teaching is already under
+   * way when they look — a lesson that opens on an empty box and a cursor is
+   * a lesson nobody starts. The transcript is emptied first because `send`
+   * appends its optimistic bubble to what is on screen, which until this
+   * moment is a different conversation.
+   */
+  function startLesson() {
+    const today = todayLesson;
+    if (!today || pending || uploading) return;
+    setBoardSteps([]);
+    setActiveChatId(today.chatId);
+
+    if (today.started) {
+      startTransition(async () => setMessages(await getSchoolAIMessages(today.chatId)));
+      return;
+    }
+
+    setMessages([]);
+    setTodayLesson({ ...today, started: true });
+    send(LESSON_OPENER, false, today.chatId);
+  }
 
   function openChat(id: string) {
     startTransition(async () => {
@@ -158,8 +245,14 @@ export function SchoolAIPanel({
   }
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages, pending]);
+    // "auto" while words are arriving: a smooth scroll restarted thirty times
+    // a second never reaches the bottom, so the line being written sits just
+    // off the screen.
+    scrollRef.current?.scrollTo({
+      top: scrollRef.current.scrollHeight,
+      behavior: streamed === null ? "smooth" : "auto",
+    });
+  }, [messages, pending, streamed]);
 
   // Dictation fills the box you'd type in, so a misheard word is fixable before
   // it is sent. Only while listening: a final result can land just after Stop.
@@ -197,7 +290,7 @@ export function SchoolAIPanel({
     setBoardIndex(0);
   }
 
-  function send(text: string, spoken = false) {
+  function send(text: string, spoken = false, to?: string) {
     const trimmed = text.trim();
     if ((!trimmed && staged.length === 0) || pending || uploading) return;
     const photos = staged;
@@ -227,7 +320,10 @@ export function SchoolAIPanel({
      * conversation by the time it lands. Capturing the id anyway means the
      * answer is written where it was asked even if that ever changes.
      */
-    const sentTo = activeChatId;
+    // `to` is for starting today's lesson, which switches conversation and
+    // asks in one go: the state has not caught up by the time this runs, and
+    // the first message of a lesson must land in the lesson.
+    const sentTo = to ?? activeChatId;
     startTransition(async () => {
       /*
        * Nothing thrown in here may escape.
@@ -243,18 +339,112 @@ export function SchoolAIPanel({
        * again without being typed again.
        */
       try {
-        setMessages(await sendSchoolAIMessage(trimmed, photos, spoken, sentTo ?? undefined));
+        /*
+         * Streamed, so the answer appears as it is written rather than all
+         * at once when it is finished. Empty string rather than null from
+         * here on: that is what tells the transcript to show a reply bubble
+         * with nothing in it yet instead of the thinking timer.
+         */
+        setStreamed("");
+        const { chatId, problem, study } = await streamSchoolAIMessage(
+          { content: trimmed, imagePaths: photos, spoken, chatId: sentTo ?? undefined },
+          (text) => setStreamed((prev) => `${prev ?? ""}${text}`)
+        );
+        setStreamed(null);
+        // Where it actually landed. Normally the conversation it was asked
+        // in; the first question of a brand new session has none until the
+        // server picks one.
+        const landed = chatId ?? sentTo ?? undefined;
+        if (chatId && chatId !== sentTo) setActiveChatId(chatId);
+        setMessages(await getSchoolAIMessages(landed));
         // The list orders by recent activity, and this conversation just had
         // some — and may have just earned its name from this very question.
         setChats(await listSchoolAIChats());
-      } catch {
+        if (problem) setNotice(problem);
+        /*
+         * Handed to the effect rather than started here.
+         *
+         * Started here it would be inside the transition, and the transition
+         * is what disables the composer — so the whole chat would sit locked
+         * for the several minutes a document takes. Out there it runs beside
+         * the conversation and they can carry on asking things.
+         */
+        if (study.length > 0 && landed) setToRead({ chatId: landed, documents: study });
+      } catch (err) {
+        setStreamed(null);
         setMessages((prev) => prev.filter((m) => !m.id.startsWith("pending-")));
         setInput(trimmed);
         setStaged(photos);
-        setNotice(clientFailureMessage("That question"));
+        /*
+         * Only a refusal this app wrote gets to speak for itself.
+         *
+         * Everything else that lands here is the connection — a tab put to
+         * sleep, a phone in a lift — and the browser's own words for that
+         * are "Failed to fetch", which names nothing a student could act on.
+         */
+        setNotice(err instanceof SchoolAIStreamError ? err.message : clientFailureMessage("That question"));
       }
     });
   }
+
+  /*
+   * Reading the long documents this question brought with it.
+   *
+   * One batch of pages per request, until the document is done, it fails, or
+   * the student presses Stop. When it ends, the conversation gets a line
+   * saying what came out of it — because the thread is the record of what
+   * happened, and a question whose answer turned up on three other pages is
+   * not one.
+   */
+  useEffect(() => {
+    if (!toRead) return;
+    let cancelled = false;
+    stopReading.current = false;
+
+    void (async () => {
+      for (const document of toRead.documents) {
+        if (cancelled || stopReading.current) break;
+        setReading({
+          title: document.title,
+          pageCount: document.pageCount,
+          nextPage: 0,
+          progress: 0,
+          cardCount: 0,
+        });
+        try {
+          for (;;) {
+            const next = await continueDocumentImport(document.importId);
+            if (cancelled || !next) break;
+            setReading({
+              title: next.title,
+              pageCount: next.pageCount,
+              nextPage: next.nextPage,
+              progress: next.progress,
+              cardCount: next.cardCount,
+            });
+            if (next.status !== "READING" || stopReading.current) break;
+          }
+        } catch {
+          // Whatever it had already read is saved. The line written below
+          // says where it got to, and the Documents page carries it on.
+        }
+        if (cancelled) break;
+        try {
+          setMessages(await recordChatDocumentRead(toRead.chatId, document.importId));
+        } catch {
+          setNotice("That document was read, but the chat couldn't be updated — it's on your Documents page.");
+        }
+      }
+      if (!cancelled) {
+        setReading(null);
+        setToRead(null);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [toRead]);
 
   /**
    * One photo per call, not one call per batch.
@@ -578,6 +768,39 @@ export function SchoolAIPanel({
         />
       )}
 
+      {todayLesson && (
+        <div
+          className="mb-2 rounded-xl border border-accent/40 bg-accent/5 px-3 py-2.5"
+          data-testid="todays-lesson"
+        >
+          <div className="flex items-center gap-2">
+            <GraduationCap className="h-4 w-4 shrink-0 text-accent" />
+            <span className="text-xs font-semibold uppercase tracking-wide text-accent">Today&apos;s lesson</span>
+          </div>
+          <div className="mt-1 flex items-start gap-3">
+            {/* The topic wraps rather than truncating: on a phone the one thing
+                this card has to say is what today is about. */}
+            <span className="min-w-0 flex-1 text-sm font-medium">
+              {todayLesson.subjectName ? `${todayLesson.subjectName} · ` : ""}
+              {todayLesson.focus}
+            </span>
+            <Button
+              size="sm"
+              className="shrink-0"
+              onClick={startLesson}
+              disabled={pending || uploading}
+              data-testid="start-lesson"
+            >
+              {todayLesson.started ? "Carry on" : "Teach me"}
+            </Button>
+          </div>
+          <p className="mt-1 text-xs text-muted">
+            Picked {sourceLine(todayLesson.source, todayLesson.detail)}. It teaches it from your own notes and cards,
+            then asks you about it until you can answer without being led.
+          </p>
+        </div>
+      )}
+
       {messages.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 py-12 text-center text-muted">
           <span className="text-3xl">🎓</span>
@@ -698,9 +921,56 @@ export function SchoolAIPanel({
               </span>
             </div>
           ))}
-          {(pending || editPending) && (
+          {streamed !== null && (
+            <div className="group flex flex-col items-start gap-1" data-testid="school-ai-streaming">
+              <div className="max-w-[85%] rounded-2xl bg-surface-muted px-4 py-2.5 text-foreground">
+                {streamed === "" ? (
+                  // Thinking, with nothing written yet. The timer lives in
+                  // the bubble rather than below it so the reply does not
+                  // jump down the screen the instant the first word lands.
+                  <ThinkingTimer label="Reading and thinking…" />
+                ) : (
+                  <SafeRender>
+                    <AIMessageContent content={streamed} />
+                  </SafeRender>
+                )}
+              </div>
+            </div>
+          )}
+          {streamed === null && (pending || editPending) && (
             <ThinkingTimer label={editPending ? "Asking again…" : "Reading and thinking…"} />
           )}
+        </div>
+      )}
+
+      {reading && (
+        <div
+          className="mt-2 rounded-xl border border-border bg-surface-muted px-3 py-2"
+          data-testid="school-ai-reading"
+          data-progress={reading.progress}
+        >
+          <div className="flex items-center gap-2 text-sm">
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" />
+            <span className="min-w-0 flex-1 truncate font-medium">{reading.title}</span>
+            <button
+              type="button"
+              onClick={() => {
+                stopReading.current = true;
+              }}
+              className="shrink-0 rounded-md border border-border px-2 py-0.5 text-xs text-muted hover:text-foreground"
+            >
+              Stop
+            </button>
+          </div>
+          <p className="mt-1 text-xs text-muted">
+            {reading.nextPage > 0
+              ? `Read ${reading.nextPage} of ${reading.pageCount} pages`
+              : `Reading ${reading.pageCount} pages into notes and cards`}
+            {reading.cardCount > 0 ? ` — ${reading.cardCount} cards so far` : ""}
+          </p>
+          <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-border">
+            <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${reading.progress}%` }} />
+          </div>
         </div>
       )}
 

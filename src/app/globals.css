@@ -229,3 +229,25 @@ body {
     box-shadow: 0 0 0 3px var(--accent);
   }
 }
+
+/*
+ * Highlighted text in the notebook keeps dark ink.
+ *
+ * Two different things make a highlight on that page. Saved text is written
+ * back as a <mark>, which the browser already paints black-on-yellow. A
+ * highlight you have just drawn is whatever execCommand("hiliteColor")
+ * produces — a span with an inline background colour — and that inherits the
+ * page's light-on-dark text, so on the dark theme the sentence turned white
+ * on yellow and stayed unreadable until the page was reloaded. Both forms
+ * are pinned here, so the highlighter looks the same before and after a save.
+ *
+ * The :not() matters: clearing formatting sets the background to
+ * `transparent`, and dark ink on the dark sheet would be invisible.
+ */
+.note-sheet mark {
+  background-color: #fde68a;
+}
+.note-sheet mark,
+.note-sheet [style*="background-color"]:not([style*="transparent"]) {
+  color: #1c1917;
+}

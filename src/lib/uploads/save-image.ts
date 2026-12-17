@@ -97,6 +97,35 @@ export async function saveUploadedDocument(file: File, userId: string): Promise<
 }
 
 /**
+ * A second copy of a PDF this user already uploaded, under a new name.
+ *
+ * A copy rather than a second reference to the same file, because the two
+ * things that hold it have different lifetimes: the chat keeps its
+ * attachment for as long as the message is in the thread, and an import is
+ * thrown away — file and all — when the student deletes it. Sharing one file
+ * between them means deleting the import blanks the attachment in a
+ * conversation from weeks ago.
+ *
+ * The owner in the path must be the person asking. The caller has usually
+ * checked that already; this is the layer that touches the filesystem, and
+ * that is the layer where it has to be true.
+ */
+export async function copyUploadedDocument(imagePath: string, userId: string): Promise<string | null> {
+  const segments = uploadSegments(imagePath);
+  if (!segments || segments[0] !== userId) return null;
+  if (!segments[1].toLowerCase().endsWith(".pdf")) return null;
+
+  const bytes = await readUploadedImage(imagePath);
+  if (!bytes || bytes.length === 0) return null;
+
+  const filename = `${randomUUID()}.pdf`;
+  const userDir = path.join(UPLOAD_ROOT, userId);
+  await mkdir(userDir, { recursive: true });
+  await writeFile(path.join(userDir, filename), bytes);
+  return `/uploads/${userId}/${filename}`;
+}
+
+/**
  * Turns a stored `/uploads/<owner>/<file>` path into the two segments it must
  * consist of, or null.
  *

@@ -92,14 +92,39 @@ export type ProviderImage = { base64: string; mediaType: ImageMediaType };
  * takes a list of turns, and told which words were its own, Claude follows a
  * thread far better than it does reading a transcript of itself.
  */
-export type ProviderTurn = { role: "user" | "assistant"; content: string };
+/**
+ * A past turn may carry its pictures with it.
+ *
+ * Without this the history said "[sent 3 photos]" and nothing more, so a
+ * question four turns later about "the diagram in the second one" was asked
+ * of a model that had never seen it. Re-sending them is what makes the
+ * conversation work the way a chat with Claude does; the prefix is cached,
+ * so the second time they cost about a tenth of the first.
+ */
+export type ProviderTurn = {
+  role: "user" | "assistant";
+  content: string;
+  images?: ProviderImage[];
+};
+
+function collectTurnImages(value: unknown): ProviderImage[] {
+  if (!Array.isArray(value)) return [];
+  const images: ProviderImage[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const { base64, mediaType } = entry as { base64?: unknown; mediaType?: unknown };
+    if (typeof base64 !== "string" || !base64) continue;
+    images.push({ base64, mediaType: asMediaType(mediaType) });
+  }
+  return images;
+}
 
 function collectTurns(context: Record<string, unknown>): ProviderTurn[] {
   if (!Array.isArray(context.turns)) return [];
   const turns: ProviderTurn[] = [];
   for (const entry of context.turns) {
     if (!entry || typeof entry !== "object") continue;
-    const { role, content } = entry as { role?: unknown; content?: unknown };
+    const { role, content, images } = entry as { role?: unknown; content?: unknown; images?: unknown };
     if ((role !== "user" && role !== "assistant") || typeof content !== "string") continue;
     const text = content.trim();
     if (!text) continue;
@@ -107,7 +132,8 @@ function collectTurns(context: Record<string, unknown>): ProviderTurn[] {
     // is not: the API refuses a conversation that does not start with the
     // person. A history that has been trimmed can easily begin that way.
     if (turns.length === 0 && role === "assistant") continue;
-    turns.push({ role, content: text });
+    const pictures = collectTurnImages(images);
+    turns.push({ role, content: text, ...(pictures.length > 0 ? { images: pictures } : {}) });
   }
   return turns;
 }
@@ -204,6 +230,20 @@ async function runTool(
   }
 }
 
+/**
+ * Every text block of one reply, joined.
+ *
+ * Joined rather than taken first: a reply can arrive as several blocks, with
+ * non-text ones (thinking, tool use) sitting among them.
+ */
+function messageText(message: Anthropic.Message): string {
+  return message.content
+    .filter((block): block is Anthropic.TextBlock => block.type === "text")
+    .map((block) => block.text)
+    .join("")
+    .trim();
+}
+
 export class AnthropicProvider implements AIProvider {
   name = "anthropic";
   private client: Anthropic;
@@ -225,30 +265,61 @@ export class AnthropicProvider implements AIProvider {
     system: Anthropic.MessageCreateParams["system"],
     maxTokens: number,
     tools: ReturnType<typeof toolDefinitions>,
-    effort: Effort
+    effort: Effort,
+    onText?: (chunk: string) => void
   ): Promise<Anthropic.Message> {
+    const params = {
+      model: this.model,
+      max_tokens: maxTokens,
+      // Thinking is always on and cannot be switched off on this model;
+      // effort is the dial, and it is set rather than left to a default
+      // that moves when the model does.
+      output_config: { effort },
+      system,
+      // Omitted rather than sent empty: an empty list is a different
+      // request from one with no tools at all.
+      ...(tools.length > 0 ? { tools } : {}),
+      // tool_choice is deliberately left alone. Forcing a tool is refused
+      // outright on this model, and "auto" is what we want anyway: most
+      // questions are questions, and answering one is not an action.
+      messages,
+    } satisfies Anthropic.MessageCreateParams;
+
     try {
-      return await this.client.messages.create({
-        model: this.model,
-        max_tokens: maxTokens,
-        // Thinking is always on and cannot be switched off on this model;
-        // effort is the dial, and it is set rather than left to a default
-        // that moves when the model does.
-        output_config: { effort },
-        system,
-        // Omitted rather than sent empty: an empty list is a different
-        // request from one with no tools at all.
-        ...(tools.length > 0 ? { tools } : {}),
-        // tool_choice is deliberately left alone. Forcing a tool is refused
-        // outright on this model, and "auto" is what we want anyway: most
-        // questions are questions, and answering one is not an action.
-        messages,
-      });
+      /*
+       * Streamed when someone is watching the words arrive.
+       *
+       * The request and the answer are identical either way — what changes
+       * is when the first word appears. Waiting for the whole reply is why
+       * this chat felt slow next to Claude while doing the same work: a
+       * thirty-second answer showed nothing for thirty seconds. Streamed,
+       * it starts writing as soon as it has something to write.
+       */
+      if (onText) {
+        const stream = this.client.messages.stream(params);
+        stream.on("text", onText);
+        return await stream.finalMessage();
+      }
+      return await this.client.messages.create(params);
     } catch (err) {
       const message = friendlyAnthropicError(err);
       recordAIFailure(message);
       throw new Error(message);
     }
+  }
+
+  /**
+   * The caller's "a word just arrived" callback, if it passed one.
+   *
+   * It rides in `context` rather than in the AIProvider interface so that
+   * every one of the thirty-odd call sites that wants a finished string
+   * keeps working untouched, and the mock provider does not have to grow a
+   * second method it has nothing to do with.
+   */
+  private static onTextOf(context: Record<string, unknown>): ((chunk: string) => void) | undefined {
+    return typeof context.onText === "function"
+      ? (context.onText as (chunk: string) => void)
+      : undefined;
   }
 
   async generate(prompt: string, context: Record<string, unknown> = {}): Promise<string> {
@@ -285,6 +356,7 @@ export class AnthropicProvider implements AIProvider {
      */
     const effort = readEffort(context.effort) ?? this.effort;
     const definitions = toolDefinitions(tools);
+    const onText = AnthropicProvider.onTextOf(context);
 
     /*
      * Attachments first, then the question.
@@ -312,10 +384,32 @@ export class AnthropicProvider implements AIProvider {
     const content: Anthropic.MessageParam["content"] =
       attachments.length > 0 ? [...attachments, { type: "text", text: prompt }] : prompt;
 
-    // The earlier turns, then this one. Everything that passes no turns is
-    // unchanged: one user message, exactly as before.
+    /*
+     * The earlier turns, then this one.
+     *
+     * A past turn that carried photos is rebuilt with them, in the same
+     * order as a fresh one — pictures first, then what was said about them.
+     * Everything that passes no turns is unchanged: one user message,
+     * exactly as before.
+     */
     const conversation: Anthropic.MessageParam[] = [
-      ...collectTurns(context),
+      ...collectTurns(context).map((turn): Anthropic.MessageParam => {
+        if (!turn.images || turn.images.length === 0) {
+          return { role: turn.role, content: turn.content };
+        }
+        return {
+          role: turn.role,
+          content: [
+            ...turn.images.map(
+              (image): Anthropic.ImageBlockParam => ({
+                type: "image",
+                source: { type: "base64", media_type: image.mediaType, data: image.base64 },
+              })
+            ),
+            { type: "text", text: turn.content },
+          ],
+        };
+      }),
       { role: "user", content },
     ];
 
@@ -336,6 +430,30 @@ export class AnthropicProvider implements AIProvider {
       : undefined;
 
     /*
+     * And so is everything up to and including this question.
+     *
+     * Which is what makes a conversation that carries its photos affordable.
+     * Re-sending six pictures of a past paper on every turn would otherwise
+     * be paid for in full every turn; behind a breakpoint the repeat is a
+     * cache read at about a tenth of the price, and it comes back sooner
+     * too. The breakpoint sits on the last block of the newest message, so
+     * the next turn — whose history ends exactly here — reads all of it back.
+     *
+     * Only done when there is a conversation to cache: on a one-shot call
+     * the system breakpoint above already covers the unchanging half.
+     */
+    if (conversation.length > 1) {
+      const last = conversation[conversation.length - 1];
+      const blocks: Anthropic.ContentBlockParam[] =
+        typeof last.content === "string" ? [{ type: "text", text: last.content }] : [...last.content];
+      const tail = blocks[blocks.length - 1];
+      if (tail) {
+        blocks[blocks.length - 1] = { ...tail, cache_control: { type: "ephemeral" } } as Anthropic.ContentBlockParam;
+        conversation[conversation.length - 1] = { role: last.role, content: blocks };
+      }
+    }
+
+    /*
      * The room this turn has, which is not the same as the length of the
      * answer. Thinking is charged against max_tokens, and so is every tool
      * call written on the way — so a request carrying tools is given a
@@ -345,10 +463,22 @@ export class AnthropicProvider implements AIProvider {
       MAX_OUTPUT_TOKENS,
       definitions.length > 0 ? Math.max(maxTokens, TOOL_CALL_FLOOR) : maxTokens
     );
-    let message = await this.send(conversation, system, budget, definitions, effort);
+    let message = await this.send(conversation, system, budget, definitions, effort, onText);
     /** Whether the one retry with more room has been spent. */
     let stretched = false;
     let rounds = 0;
+    /*
+     * What it said on the way, round by round.
+     *
+     * A turn that calls a tool usually says something first — "right, that
+     * exam is on the 4th, adding it" — and that used to be thrown away: only
+     * the last round's text was returned. Harmless while nobody could see
+     * it; wrong the moment the words are streamed to the screen as they
+     * arrive, because then the student watches a sentence appear and then
+     * vanish from the saved reply. Kept, so what is shown and what is stored
+     * are the same thing.
+     */
+    const said: string[] = [];
 
     /*
      * The tool loop.
@@ -369,6 +499,8 @@ export class AnthropicProvider implements AIProvider {
       // and all: a thinking block is only valid in the conversation that
       // produced it, and rebuilding the turn from its text would drop the
       // reasoning that led to the tool call.
+      const preamble = messageText(message);
+      if (preamble) said.push(preamble);
       conversation.push({ role: "assistant", content: message.content });
 
       const exhausted = rounds >= MAX_TOOL_ROUNDS;
@@ -396,18 +528,12 @@ export class AnthropicProvider implements AIProvider {
       }
       conversation.push({ role: "user", content: results });
 
-      message = await this.send(conversation, system, budget, definitions, effort);
+      message = await this.send(conversation, system, budget, definitions, effort, onText);
       rounds += 1;
       if (exhausted) break;
     }
 
-    // Join every text block rather than taking the first: a reply can arrive
-    // as several, and non-text blocks (thinking, tool use) sit among them.
-    const text = message.content
-      .filter((block): block is Anthropic.TextBlock => block.type === "text")
-      .map((block) => block.text)
-      .join("")
-      .trim();
+    const text = [...said, messageText(message)].filter(Boolean).join("\n\n");
 
     if (text) {
       recordAISuccess();
@@ -427,7 +553,7 @@ export class AnthropicProvider implements AIProvider {
     if (message.stop_reason === "max_tokens" && !stretched) {
       stretched = true;
       budget = Math.min(MAX_OUTPUT_TOKENS, budget * STRETCH_FACTOR);
-      message = await this.send(conversation, system, budget, definitions, effort);
+      message = await this.send(conversation, system, budget, definitions, effort, onText);
       continue;
     }
 

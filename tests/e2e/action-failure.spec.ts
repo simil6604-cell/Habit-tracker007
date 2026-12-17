@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { E2E_INVITE_CODE } from "./invite-code";
+import { SCHOOL_AI_STREAM_PATH } from "@/lib/school/school-ai-stream";
 
 /**
  * A button that fails must not take the page with it.
@@ -22,7 +23,15 @@ async function breakTheNextAction(page: Page) {
   await page.route("**/*", async (route) => {
     const request = route.request();
     const isAction = request.method() === "POST" && request.headers()["next-action"] !== undefined;
-    if (!isAction) return route.fallback();
+    /*
+     * The school chat does not send a server action any more: it posts to a
+     * route and reads the answer back as it is written, which is what makes
+     * it keep up with Claude. It is still a POST to this app that can fail
+     * with the phone in a lift, which is the whole of what this file is
+     * about, so it is broken here too.
+     */
+    const isChatStream = request.method() === "POST" && new URL(request.url()).pathname === SCHOOL_AI_STREAM_PATH;
+    if (!isAction && !isChatStream) return route.fallback();
     await route.abort("failed");
   });
 }

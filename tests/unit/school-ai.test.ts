@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { collectImages } from "@/lib/ai/anthropic-provider";
 import { MAX_PHOTOS_PER_MESSAGE, ownedUploadPaths, parseImagePaths, visionMediaType } from "@/lib/school/school-ai-photos";
-import { buildSchoolAIPrompt, type SchoolAITurn } from "@/lib/school/school-ai";
 
 describe("collectImages", () => {
   // A dozen call sites still pass one image the old way. If this regresses,
@@ -109,48 +108,6 @@ describe("parseImagePaths", () => {
     expect(parseImagePaths("not json")).toEqual([]);
     expect(parseImagePaths('{"a":1}')).toEqual([]);
     expect(parseImagePaths('["/uploads/u/a.jpg", 7]')).toEqual(["/uploads/u/a.jpg"]);
-  });
-});
-
-describe("buildSchoolAIPrompt", () => {
-  const turns: SchoolAITurn[] = [
-    { role: "USER", content: "Mark this for me", photoCount: 3 },
-    { role: "ASSISTANT", content: "You lost a mark on the units.", photoCount: 0 },
-  ];
-
-  // Past images aren't re-sent with every request, so if the history didn't say
-  // they existed the tutor would read "which one did I get wrong?" as a
-  // question about nothing and tell the student they forgot to attach anything.
-  it("records how many photos an earlier turn carried", () => {
-    const prompt = buildSchoolAIPrompt(turns, "Which one?", 0);
-    expect(prompt).toContain("Student [sent 3 photos]: Mark this for me");
-    expect(prompt).toContain("Tutor: You lost a mark on the units.");
-    expect(prompt).toContain("Student: Which one?");
-  });
-
-  it("says one photo in the singular", () => {
-    expect(buildSchoolAIPrompt([{ role: "USER", content: "this", photoCount: 1 }], "and?", 0)).toContain(
-      "[sent 1 photo]"
-    );
-  });
-
-  it("points at the images attached to the current turn", () => {
-    expect(buildSchoolAIPrompt([], "What's wrong here?", 4)).toContain("4 photos attached to this message");
-  });
-
-  it("opens straight with the question when there is no history", () => {
-    expect(buildSchoolAIPrompt([], "Explain moles", 0)).toBe("Student: Explain moles");
-  });
-
-  it("replays only the last few turns, so the prompt can't grow without bound", () => {
-    const many: SchoolAITurn[] = Array.from({ length: 40 }, (_, i) => ({
-      role: i % 2 === 0 ? "USER" : "ASSISTANT",
-      content: `turn ${i}`,
-      photoCount: 0,
-    }));
-    const prompt = buildSchoolAIPrompt(many, "and now?", 0);
-    expect(prompt).not.toContain("turn 0");
-    expect(prompt).toContain("turn 39");
   });
 });
 

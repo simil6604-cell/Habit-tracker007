@@ -1479,7 +1479,7 @@ test.describe.serial("full app walkthrough", () => {
     // would have been the same.
     const anchors = hrefs.filter((href) => href.startsWith("#"));
     const pages = hrefs.filter((href) => !href.startsWith("#"));
-    expect(pages).toEqual(["/school/flashcards", "/school/podcast", "/school/documents"]);
+    expect(pages).toEqual(["/school/flashcards", "/school/podcast", "/school/documents", "/school/notebook"]);
     for (const href of pages) {
       expect((await page.request.get(href)).status(), `${href} is a real page`).toBeLessThan(400);
     }

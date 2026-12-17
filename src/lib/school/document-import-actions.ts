@@ -8,6 +8,7 @@ import { getAIProvider, isRealAIConfigured } from "@/lib/ai/provider";
 import { aiFailureMessage } from "@/lib/ai/api-key";
 import { buildAcademicSystemPrompt } from "@/lib/ai/academic-prompt";
 import { pdfPageCount, slicePdfPages } from "./pdf-pages";
+import { writeImportNotebookPage } from "./document-import-run";
 import {
   MAX_DOCUMENT_PAGES,
   batchPrompt,
@@ -18,7 +19,7 @@ import {
   parseImportedBatch,
 } from "./document-import";
 
-const SCHOOL_PAGES = ["/school", "/school/documents", "/school/flashcards"];
+const SCHOOL_PAGES = ["/school", "/school/documents", "/school/flashcards", "/school/notebook"];
 
 export type ImportState = {
   id: string;
@@ -163,6 +164,7 @@ export async function continueDocumentImport(importId: string): Promise<ImportSt
       where: { id: row.id, userId },
       data: { status: "DONE", problem: null },
     });
+    await writeImportNotebookPage(userId, row.id);
     return getDocumentImport(row.id);
   }
 
@@ -262,6 +264,11 @@ export async function continueDocumentImport(importId: string): Promise<ImportSt
       cardCount: { increment: cards.length },
     },
   });
+
+  // Finished reading means the notes exist in full, so they go where notes
+  // are written: a page of their own in the notebook, which they can then add
+  // to in the lesson. The Documents page keeps its own read-only copy.
+  if (done) await writeImportNotebookPage(userId, row.id);
 
   for (const page of SCHOOL_PAGES) revalidatePath(page);
   return getDocumentImport(row.id);

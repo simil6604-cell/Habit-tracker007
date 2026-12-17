@@ -52,6 +52,7 @@ const SCHOOL_SECTIONS: readonly JumpSection[] = [
   { id: "flashcards-page", label: "Flashcards", href: "/school/flashcards" },
   { id: "podcast-page", label: "Podcast", href: "/school/podcast" },
   { id: "documents-page", label: "Documents", href: "/school/documents" },
+  { id: "notebook-page", label: "Notebook", href: "/school/notebook" },
 ];
 
 export default async function SchoolPage({
@@ -343,6 +344,13 @@ export default async function SchoolPage({
               <Link href="/school/documents">
                 <Button variant="outline" size="sm">
                   Documents
+                </Button>
+              </Link>
+              {/* The blank page. Everything else here is something the app
+                  made for you; this is the one you write yourself. */}
+              <Link href="/school/notebook">
+                <Button variant="outline" size="sm">
+                  Notebook
                 </Button>
               </Link>
             </div>

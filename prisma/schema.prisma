@@ -93,6 +93,7 @@ model User {
   revisionLinks      RevisionLink[]
   footballLinks      FootballLink[]
   markedPapers       MarkedPaper[]
+  notebookPages      NotebookPage[]
 }
 
 model Account {
@@ -190,6 +191,8 @@ model Subject {
   revisionLinks   RevisionLink[]
   markedPapers    MarkedPaper[]
   podcastEpisodes PodcastEpisode[]
+  notebookPages   NotebookPage[]
+  lessons         SchoolAIChat[]
 
   @@index([userId])
 }
@@ -233,6 +236,7 @@ model Topic {
   classRecordings ClassRecording[]
   tutorMessages   TutorMessage[]
   revisionLinks   RevisionLink[]
+  lessons         SchoolAIChat[]
 
   @@index([subjectId])
 }
@@ -873,6 +877,10 @@ model SchoolAIUpload {
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   path      String
+  // What the student called it. The stored file is a UUID, so without this
+  // the name is gone by the time anything downstream wants to title itself
+  // after it — which is what a long PDF's notes are filed under.
+  filename  String?
   createdAt DateTime @default(now())
 
   @@unique([userId, path])
@@ -890,11 +898,28 @@ model SchoolAIChat {
   // shown in the meantime — stored nowhere, so renaming is never a fight
   // with something the app wrote.
   title     String?
+  // CHAT | LESSON. A lesson is the same conversation with a different brief:
+  // one topic for the day, taught and then asked about. Made a kind of chat
+  // rather than a second feature so it inherits the streaming, the history,
+  // the photos and the tools rather than growing a second copy of each.
+  kind      String            @default("CHAT")
+  // The day the lesson is for, at the start of that day — one lesson a day,
+  // found again by this rather than by guessing from updatedAt.
+  lessonDate     DateTime?
+  // What it is teaching, and where that came from.
+  lessonFocus    String?
+  lessonDetail   String?
+  lessonSource   String? // plan | review | weakest
+  lessonSubjectId String?
+  lessonSubject   Subject? @relation(fields: [lessonSubjectId], references: [id], onDelete: SetNull)
+  lessonTopicId   String?
+  lessonTopic     Topic?   @relation(fields: [lessonTopicId], references: [id], onDelete: SetNull)
   createdAt DateTime          @default(now())
   updatedAt DateTime          @updatedAt
   messages  SchoolAIMessage[]
 
   @@index([userId, updatedAt])
+  @@index([userId, kind, lessonDate])
 }
 
 model SchoolAIMessage {
@@ -951,6 +976,7 @@ model LibraryFolder {
   notePhotos      NotePhoto[]
   classRecordings ClassRecording[]
   learningLog     LearningLogEntry[]
+  notebookPages   NotebookPage[]
 
   @@unique([userId, name])
   @@index([userId])
@@ -1043,6 +1069,7 @@ model LibrarySection {
   notePhotos      NotePhoto[]
   classRecordings ClassRecording[]
   learningLog     LearningLogEntry[]
+  notebookPages   NotebookPage[]
 
   @@unique([folderId, name])
   @@index([userId])
@@ -1189,6 +1216,38 @@ model PaperQuestion {
  * reading has got to: `nextPage` is the cursor, so a page closed halfway
  * through picks up where it stopped rather than starting the bill again.
  */
+/**
+ * A page of the student's own notebook.
+ * `body` is a typed document rather than markup — see lib/notebook/note-doc —
+ * and `strokes` is what was drawn on top of it by hand. Both are stored as
+ * JSON strings because this app runs on SQLite, and both are parsed through a
+ * cleaner on the way in and on the way out, so a page that was edited outside
+ * the app, or restored from a backup, can only ever be text and marks.
+ */
+model NotebookPage {
+  id        String          @id @default(cuid())
+  userId    String
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// What the student called it. Null until they do; the list names it from its first line.
+  title     String?
+  /// The blocks, as JSON.
+  body      String          @default("")
+  /// The handwriting, as JSON.
+  strokes   String          @default("")
+  /// Which subject this belongs to, when they say. Null for a page that is just a page.
+  subjectId String?
+  subject   Subject?        @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  /// Filed in My Library, the same way a flashcard or a recording is.
+  folderId  String?
+  folder    LibraryFolder?  @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  sectionId String?
+  section   LibrarySection? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  @@index([userId, updatedAt])
+}
+
 model DocumentImport {
   id        String   @id @default(cuid())
   userId    String
@@ -1206,6 +1265,10 @@ model DocumentImport {
   cardCount Int      @default(0)
   subjectId String?
   subject   Subject? @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  // The notebook page its notes were written to, once it finished. Held as a
+  // plain id rather than a relation: the student owns that page afterwards
+  // and may delete it, and that is not a reason to touch the import.
+  notebookPageId String?
   createdAt DateTime @default(now())
 
   sections DocumentImportSection[]

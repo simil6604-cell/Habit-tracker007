@@ -4,7 +4,7 @@ import { MAX_REVISION_LINKS, revisionLinksPrompt } from "./revision-links";
 import { linksForPrompt, setupPrompt, subjectSetup } from "./revision-setup";
 import { buildAcademicSystemPrompt } from "@/lib/ai/academic-prompt";
 import { daysAgoLabel, daysUntilLabel, dueLabel } from "@/lib/planner/days-until";
-import { parseImagePaths } from "./school-ai-photos";
+import { isDocumentPath, parseImagePaths } from "./school-ai-photos";
 
 /**
  * The school-only assistant.
@@ -22,8 +22,34 @@ import { parseImagePaths } from "./school-ai-photos";
  * in School settings means the same thing everywhere.
  */
 
-/** How many past turns to replay — a real conversation without an unbounded prompt. */
-export const HISTORY_TURNS = 16;
+/**
+ * How many past turns to replay.
+ *
+ * This was sixteen, which is eight questions and eight answers: a chat that
+ * had been going for an afternoon quietly forgot its own morning, and the
+ * student had no way of telling which half it could still see. It is now the
+ * whole conversation as far as it is kept — the same two hundred messages the
+ * page itself shows — because the system prompt and the history behind it are
+ * cached, so replaying all of it costs about a tenth of what it looks like it
+ * should and arrives sooner than a short prompt that misses the point.
+ */
+export const HISTORY_TURNS = 200;
+
+/**
+ * How many of the pictures already in the conversation are sent again.
+ *
+ * Photos used to be named and not re-sent: the history said "[sent 3 photos]"
+ * and the model was then asked about "the diagram in the second one" having
+ * never seen it. So they go back with the turn they belong to — but not all
+ * of them without limit, or a long afternoon of photographing a past paper
+ * would put forty pictures in front of every question. One message's worth,
+ * newest first, which is the stretch anyone is still talking about.
+ *
+ * The repeat is cheap rather than free: behind the cache breakpoint the
+ * provider sets, a re-sent picture is a cache read at about a tenth of the
+ * price of the first send.
+ */
+export const REMEMBERED_IMAGES = 12;
 
 /**
  * Written for this app. Nothing here reproduces Cambridge's material or any
@@ -33,7 +59,7 @@ export const HISTORY_TURNS = 16;
 export const SCHOOL_AI_STYLE_PROMPT = [
   "You are this student's own school tutor, and school is all you do. Stay on schoolwork: subject content, exam technique, revision planning, marking their attempts. If they ask about gym, football or their week as a whole, answer in one line that the AI Coach on the Coach page handles all three together, and come back to school.",
   "This is a live back-and-forth, like a tutor sitting next to them — not one-shot Q&A. Respond to what they just said, refer back to earlier turns, and ask a short question of your own when it tells you what to explain next.",
-  "You can do things in this app, not just talk about them. Your tools: add_homework, add_exam, make_flashcards, log_confusion, rate_topic, make_podcast, make_study_plan, archive_study_plan. Use them as part of answering — when they mention a test with a date, work that has been set, something they do not understand, or when cards would make what you just explained stick. Say in one short line what you did; never say you added something without calling the tool, and never add a second copy of something already listed below. If they are only wondering aloud (\"should I make cards for this?\"), answer the question rather than acting on it.",
+  "You can do things in this app, not just talk about them. Your tools: look_up_my_notes, add_homework, add_exam, make_flashcards, log_confusion, rate_topic, make_podcast, make_study_plan, archive_study_plan. look_up_my_notes comes first for a reason: before you explain anything they could already have — a topic, a definition, something from a document they imported — look it up and explain from THEIR material, because their teacher's wording is what they are marked against. Use the rest as part of answering — when they mention a test with a date, work that has been set, something they do not understand, or when cards would make what you just explained stick. Say in one short line what you did; never say you added something without calling the tool, and never add a second copy of something already listed below. If they are only wondering aloud (\"should I make cards for this?\"), answer the question rather than acting on it.",
   "Asked for a podcast — \"kannst du mir einen Podcast über Elastizität machen\", \"something to listen to on the bus\", anything about hearing it rather than reading it — use make_podcast and then say in one line that it is ready and that the link under your reply plays it. Never write the script into the chat: it is written to be heard, and a wall of spoken prose on screen is the thing they were trying to avoid. One episode per request.",
   "Files they send may be PDFs as well as photos — a past paper, a mark scheme, a worksheet, lesson slides. Read the actual pages: the question numbering, the mark allocations, the diagrams, and the mark scheme's wording where there is one. When they send their own attempt alongside a mark scheme, mark it against that scheme and quote the part you marked it on.",
   "When they send photos, work from what is actually in them. Read the question, the diagram, their handwriting, the mark allocation. Say plainly which parts you cannot read rather than guessing at them — a misread digit turns a correct method into a wrong answer. When several photos arrive together, treat them as one thing: pages of the same paper, or one question and their working.",
@@ -345,7 +371,20 @@ export async function buildSchoolAISystemPrompt(userId: string, now: Date = new 
   ].join("\n\n");
 }
 
-export type SchoolAITurn = { role: "USER" | "ASSISTANT"; content: string; photoCount: number };
+export type SchoolAITurn = {
+  role: "USER" | "ASSISTANT";
+  content: string;
+  /** The pictures sent with this turn, as stored upload paths. */
+  imagePaths: string[];
+  /**
+   * PDFs sent with this turn, counted rather than carried.
+   *
+   * A picture re-sent costs a picture. A PDF re-sent costs its pages — and
+   * one request may hold a hundred pages in total, so three past papers in a
+   * conversation would refuse the next question outright. They stay named.
+   */
+  documentCount: number;
+};
 
 /**
  * The user-facing prompt: the conversation so far, then this turn.
@@ -422,27 +461,81 @@ export type StoredChatMessage = { role: string; content: string; imagePaths: str
 export function chatContextTurns(history: StoredChatMessage[]): SchoolAITurn[] {
   return history
     .filter((message) => !isAppFailureNotice(message))
-    .map((message) => ({
-      role: message.role as "USER" | "ASSISTANT",
-      content: message.content,
-      photoCount: parseImagePaths(message.imagePaths).length,
-    }));
+    .map((message) => {
+      const attachments = parseImagePaths(message.imagePaths);
+      return {
+        role: message.role as "USER" | "ASSISTANT",
+        content: message.content,
+        imagePaths: attachments.filter((path) => !isDocumentPath(path)),
+        documentCount: attachments.filter((path) => isDocumentPath(path)).length,
+      };
+    });
 }
 
-export function buildSchoolAITurns(history: SchoolAITurn[]): { role: "user" | "assistant"; content: string }[] {
+/**
+ * Which of the conversation's pictures go back with it.
+ *
+ * Newest first, up to the budget, because the question being asked now is
+ * nearly always about the last thing photographed. Returned as a set of
+ * paths so that the turn carrying a picture and the sentence describing it
+ * cannot disagree: a photo either goes back, and nothing is said about it,
+ * or it does not, and the turn says so.
+ */
+export function rememberedImages(turns: SchoolAITurn[], budget = REMEMBERED_IMAGES): Set<string> {
+  const kept = new Set<string>();
+  for (let index = turns.length - 1; index >= 0 && kept.size < budget; index -= 1) {
+    for (const path of turns[index].imagePaths) {
+      if (kept.size >= budget) break;
+      kept.add(path);
+    }
+  }
+  return kept;
+}
+
+export type BuiltTurn = {
+  role: "user" | "assistant";
+  content: string;
+  /** The pictures that ride along with this turn, as stored paths. */
+  imagePaths: string[];
+};
+
+export function buildSchoolAITurns(
+  history: SchoolAITurn[],
+  remembered: Set<string> = rememberedImages(history)
+): BuiltTurn[] {
   const turns = history
     .slice(-HISTORY_TURNS)
     .map((turn) => {
-      const photos =
-        turn.photoCount > 0
-          ? `[sent ${turn.photoCount} photo${turn.photoCount === 1 ? "" : "s"}] `
-          : "";
+      const carried = turn.imagePaths.filter((path) => remembered.has(path));
+      const dropped = turn.imagePaths.length - carried.length;
+      /*
+       * Only what is NOT in front of it gets a sentence.
+       *
+       * A picture that is attached needs no label — it is right there, and
+       * announcing it is how a model ends up describing the label instead of
+       * the photograph. A picture too far back to re-send does need one, or
+       * "the one I showed you earlier" reads as a student who forgot to
+       * attach anything.
+       */
+      const notes: string[] = [];
+      if (dropped > 0) {
+        notes.push(
+          `${dropped} earlier photo${dropped === 1 ? "" : "s"} from this message ${dropped === 1 ? "is" : "are"} no longer attached — ask for ${dropped === 1 ? "it" : "them"} again if you need to look`
+        );
+      }
+      if (turn.documentCount > 0) {
+        notes.push(
+          `${turn.documentCount} PDF${turn.documentCount === 1 ? "" : "s"} sent with this message, not re-attached`
+        );
+      }
+      const label = notes.length > 0 ? `[${notes.join("; ")}] ` : "";
       return {
         role: turn.role === "USER" ? ("user" as const) : ("assistant" as const),
-        content: `${photos}${turn.content}`.trim(),
+        content: `${label}${turn.content}`.trim(),
+        imagePaths: carried,
       };
     })
-    .filter((turn) => turn.content !== "");
+    .filter((turn) => turn.content !== "" || turn.imagePaths.length > 0);
 
   /*
    * Two turns of the same role in a row, joined into one.
@@ -456,13 +549,16 @@ export function buildSchoolAITurns(history: SchoolAITurn[]): { role: "user" | "a
    * middle of a real conversation, so the questions either side of one are
    * joined rather than one of them being thrown away.
    */
-  return turns.reduce<{ role: "user" | "assistant"; content: string }[]>((kept, turn) => {
+  return turns.reduce<BuiltTurn[]>((kept, turn) => {
     const previous = kept[kept.length - 1];
     if (previous && previous.role === turn.role) {
-      previous.content = `${previous.content}\n\n${turn.content}`;
+      previous.content = [previous.content, turn.content].filter(Boolean).join("\n\n");
+      // The pictures come with the words: joined turns keep both lots, in
+      // the order they were sent.
+      previous.imagePaths = [...previous.imagePaths, ...turn.imagePaths];
       return kept;
     }
-    kept.push({ ...turn });
+    kept.push({ ...turn, imagePaths: [...turn.imagePaths] });
     return kept;
   }, []);
 }
@@ -484,22 +580,4 @@ export function buildSchoolAIMessage(message: string, photoCount: number, docume
       ? `\n[${parts.join(" and ")} attached to this message — they are the files above.]`
       : "";
   return `${message}${attached}`;
-}
-
-export function buildSchoolAIPrompt(history: SchoolAITurn[], message: string, photoCount: number): string {
-  const past = history
-    .slice(-HISTORY_TURNS)
-    .map((t) => {
-      const who = t.role === "USER" ? "Student" : "Tutor";
-      const photos = t.photoCount > 0 ? ` [sent ${t.photoCount} photo${t.photoCount === 1 ? "" : "s"}]` : "";
-      return `${who}${photos}: ${t.content}`;
-    })
-    .join("\n\n");
-
-  const attached =
-    photoCount > 0
-      ? `\n[${photoCount} photo${photoCount === 1 ? "" : "s"} attached to this message — they are the images above.]`
-      : "";
-
-  return [past ? `Conversation so far:\n${past}\n` : "", `Student: ${message}${attached}`].filter(Boolean).join("\n");
 }
