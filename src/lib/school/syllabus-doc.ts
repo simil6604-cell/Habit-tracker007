@@ -115,8 +115,21 @@ const WRAPPING_LAYOUT = "Learning outcomes";
 const CONTENT_START = /^\s*3\s+Subject content\s*$/;
 const CONTENT_END = /^\s*4\s+Details of the assessment\s*$/;
 
-/** How long a real heading is. Past this it is a sentence that happens to be numbered. */
-const MAX_HEADING = 70;
+/**
+ * How long a heading can be before it is a sentence that happens to be
+ * numbered.
+ *
+ * Two limits, because the two kinds of heading are at different risk. A
+ * sub-topic is numbered 7.4 and nothing else on the page is, so it can be
+ * allowed to run long — and it does: Economics 9708 has "Government
+ * policies to achieve efficient resource allocation and correct market
+ * failure", which is 86 characters and was silently dropped by a single
+ * 70-character limit, along with 7.4. A unit heading is a bare number, and
+ * on the IGCSE layout so is every learning outcome, so that one stays
+ * short.
+ */
+const MAX_SUBTOPIC_HEADING = 140;
+const MAX_UNIT_HEADING = 70;
 
 function tidy(text: string): string {
   return text.replace(/\s+/g, " ").trim();
@@ -166,7 +179,8 @@ export function parseSyllabus(raw: string): ParsedSyllabus {
     const matched = NUMBERED.exec(line);
     if (!matched) return null;
     const heading = tidy(matched[2].replace(COLUMN_HEADERS, ""));
-    if (!heading || heading.length > MAX_HEADING) return null;
+    const limit = matched[1].includes(".") ? MAX_SUBTOPIC_HEADING : MAX_UNIT_HEADING;
+    if (!heading || heading.length > limit) return null;
     return { number: matched[1], heading };
   });
 

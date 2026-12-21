@@ -59,6 +59,10 @@ Back to contents page                                                           
               cells                                Candidates should be able to:
                                                    1   describe and explain the processes of diffusion and osmosis
 
+          4.3 Government policies to achieve efficient resource allocation and correct market failure
+                                                   Learning outcomes
+                                                   1   this heading is 86 characters long and is real
+
          4 Details of the assessment
 `;
 
@@ -136,7 +140,20 @@ describe("an AS & A Level syllabus", () => {
       "1.1 The microscope in cell studies",
       "1.2 Cells as the basic units of living organisms",
       "4.2 Movement into and out of cells",
+      "4.3 Government policies to achieve efficient resource allocation and correct market failure",
     ]);
+  });
+
+  it("keeps a sub-topic whose heading is simply long", () => {
+    /**
+     * That last one is Economics 9708's 8.1, copied as it is printed: 86
+     * characters. A single 70-character limit on headings dropped it and
+     * 7.4 with it, silently — the topic list just came back three short,
+     * and nothing said which three.
+     */
+    const long = parsed.entries.find((e) => e.number === "4.3")!;
+    expect(long.name).toHaveLength(87);
+    expect(long.body).toContain("this heading is 86 characters long");
   });
 
   it("joins a sub-topic that ran over a page break", () => {
