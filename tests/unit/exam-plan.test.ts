@@ -3,13 +3,18 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_MINUTES,
   MIN_MINUTES,
+  READY_BEFORE_DAYS,
   clampMinutes,
+  consolidationFrom,
+  detailSteps,
   fallbackPlan,
   minutesFor,
   parsePlan,
   planDates,
+  planPrompt,
   planProgress,
   readinessSeries,
+  stepsToDetail,
   type PlanDay,
 } from "@/lib/school/exam-plan";
 
@@ -247,5 +252,193 @@ describe("planProgress", () => {
 
   it("is zero, not NaN, for an empty plan", () => {
     expect(planProgress([], today)).toMatchObject({ total: 0, done: 0, pct: 0 });
+  });
+});
+
+
+/**
+ * Being ready before the paper, and a day you can actually start.
+ *
+ * Asked for in one line: a plan in steps that says explicitly what to do,
+ * goes at the weaknesses by name, and has them ready one to two months
+ * before the exam rather than the night before.
+ *
+ * The two failures worth pinning are a plan that introduces new material in
+ * the last fortnight, and a day that says "revise elasticity" — which is a
+ * topic, not an instruction, and is where a plan stops being followed.
+ */
+
+const far = new Date(2027, 5, 10); // a June paper, nearly nine months out
+
+describe("the ready-by line", () => {
+  it("puts it about six weeks before the paper on a long run-up", () => {
+    const dates = planDates(today, far, today);
+    const at = consolidationFrom(dates, far);
+    expect(at).not.toBeNull();
+    const readyBy = dates[at!];
+    const daysBefore = Math.round((far.getTime() - readyBy.getTime()) / 86_400_000);
+    // Dates are thinned by rest days, so it lands near the mark, not on it.
+    expect(daysBefore).toBeLessThanOrEqual(READY_BEFORE_DAYS);
+    expect(daysBefore).toBeGreaterThan(READY_BEFORE_DAYS - 5);
+  });
+
+  it("has no phases when the exam is too close for them to mean anything", () => {
+    const soon = new Date(2026, 9, 5);
+    expect(consolidationFrom(planDates(today, soon, today), soon)).toBeNull();
+  });
+
+  it("has none either when every day is already inside the last six weeks", () => {
+    // Otherwise "stop learning new material" would apply from day one.
+    const exam = new Date(2026, 10, 2);
+    expect(consolidationFrom(planDates(today, exam, today), exam)).toBeNull();
+  });
+});
+
+describe("a day's steps", () => {
+  it("survives being stored in the one column a day has", () => {
+    const detail = stepsToDetail(["Read your notes", "Answer Q4 without notes", "Mark it"]);
+    expect(detailSteps(detail)).toEqual(["Read your notes", "Answer Q4 without notes", "Mark it"]);
+  });
+
+  it("reads a day written before plans had steps as the sentence it is", () => {
+    expect(detailSteps("Revise osmosis, then try a question.")).toEqual([]);
+    expect(detailSteps(null)).toEqual([]);
+  });
+
+  it("does not care which bullet the model reached for", () => {
+    expect(detailSteps("• First\n* Second\n- Third")).toEqual(["First", "Second", "Third"]);
+  });
+});
+
+describe("the plan built without an AI", () => {
+  const topics = [
+    { name: "Osmosis", progressPct: 20, note: "I mix up hypertonic and hypotonic" },
+    { name: "Enzymes", progressPct: 70 },
+  ];
+
+  it("gives every day steps, not a sentence", () => {
+    const dates = planDates(today, new Date(2026, 9, 5), today);
+    const plan = fallbackPlan(dates, topics, "Biology", new Date(2026, 9, 5));
+    for (const day of plan) {
+      expect(detailSteps(day.detail).length, day.focus).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it("starts at what they said goes wrong, in their words", () => {
+    const dates = planDates(today, new Date(2026, 9, 5), today);
+    const plan = fallbackPlan(dates, topics, "Biology", new Date(2026, 9, 5));
+    const osmosis = plan.find((day) => day.focus === "Osmosis")!;
+    expect(detailSteps(osmosis.detail)[0]).toContain("hypertonic");
+  });
+
+  it("stops introducing new material after the ready-by date", () => {
+    const dates = planDates(today, far, today);
+    const at = consolidationFrom(dates, far)!;
+    const plan = fallbackPlan(dates, topics, "Biology", far);
+
+    // Before the line: learning. After it: past papers, every single day.
+    expect(plan[at - 1].focus).not.toMatch(/^Past paper/);
+    for (const day of plan.slice(at, -1)) {
+      expect(day.focus, format(day.date, "yyyy-MM-dd")).toMatch(/^Past paper/);
+    }
+    expect(plan.at(-1)!.focus).toMatch(/no new material/i);
+  });
+
+  it("keeps its old shape when the exam is close", () => {
+    // No examDate, no phases — the short run-up it always was.
+    const dates = planDates(today, new Date(2026, 9, 5), today);
+    const plan = fallbackPlan(dates, topics, "Biology");
+    expect(plan.some((day) => day.focus.startsWith("Past paper"))).toBe(false);
+  });
+});
+
+describe("what the AI is asked for", () => {
+  const dates = planDates(today, far, today);
+
+  it("asks for steps and refuses a description", () => {
+    const prompt = planPrompt("Biology", "A Level Biology Paper 2", far, dates, [], null);
+    expect(prompt).toContain('"steps"');
+    expect(prompt).toMatch(/is not a step/);
+  });
+
+  it("names the ready-by date on a long run-up, and leaves it out on a short one", () => {
+    expect(planPrompt("Biology", "Paper 2", far, dates, [], null)).toContain("READY-BY DATE");
+
+    const soon = new Date(2026, 9, 5);
+    const shortRun = planDates(today, soon, today);
+    expect(planPrompt("Biology", "Paper 2", soon, shortRun, [], null)).not.toContain("READY-BY DATE");
+  });
+
+  it("hands over what goes wrong, not just the percentage", () => {
+    const prompt = planPrompt(
+      "Biology",
+      "Paper 2",
+      far,
+      dates,
+      [{ name: "Osmosis", progressPct: 20, note: "I mix up hypertonic and hypotonic" }],
+      null
+    );
+    expect(prompt).toContain("hypertonic");
+    expect(prompt).toMatch(/what goes wrong/);
+  });
+});
+
+describe("reading a plan of steps back", () => {
+  const dates = [new Date(2026, 8, 23), new Date(2026, 8, 24)];
+  const base: PlanDay[] = dates.map((date) => ({ date, focus: "fallback", detail: "- fallback step", minutes: 45 }));
+
+  it("takes the steps the model sent", () => {
+    const reply = JSON.stringify({
+      days: [{ date: "2026-09-23", focus: "Osmosis", steps: ["Read p.12", "Answer Q4", "Mark it"], minutes: 50 }],
+    });
+    const plan = parsePlan(reply, dates, base);
+    expect(detailSteps(plan[0].detail)).toEqual(["Read p.12", "Answer Q4", "Mark it"]);
+  });
+
+  it("still accepts a sentence, rather than dropping the day", () => {
+    const reply = JSON.stringify({
+      days: [{ date: "2026-09-23", focus: "Osmosis", detail: "Revise it and do a question.", minutes: 45 }],
+    });
+    expect(parsePlan(reply, dates, base)[0].detail).toBe("Revise it and do a question.");
+  });
+
+  it("keeps the rule-based steps for a day the model left empty", () => {
+    const reply = JSON.stringify({ days: [{ date: "2026-09-23", focus: "Osmosis", minutes: 45 }] });
+    const plan = parsePlan(reply, dates, base);
+    expect(plan[0].focus).toBe("Osmosis");
+    expect(detailSteps(plan[0].detail)).toEqual(["fallback step"]);
+  });
+
+  it("will not take a whole evening's worth of steps", () => {
+    const reply = JSON.stringify({
+      days: [
+        {
+          date: "2026-09-23",
+          focus: "Osmosis",
+          steps: Array.from({ length: 30 }, (_, i) => `Step ${i}`),
+          minutes: 45,
+        },
+      ],
+    });
+    expect(detailSteps(parsePlan(reply, dates, base)[0].detail).length).toBeLessThanOrEqual(6);
+  });
+});
+
+
+describe("a run-up longer than the plan can hold day by day", () => {
+  it("still reaches the paper instead of stopping months short", () => {
+    const dates = planDates(today, far, today);
+    const lastGap = Math.round((far.getTime() - dates.at(-1)!.getTime()) / 86_400_000);
+    expect(lastGap).toBe(1);
+  });
+
+  it("spends its days on the run-up, not on next spring", () => {
+    const dates = planDates(today, far, today);
+    expect(dates.length).toBeLessThanOrEqual(120);
+    // The last four months are day-by-day; the months before them are a
+    // lighter cadence, not an empty stretch.
+    const dense = dates.filter((d) => d >= new Date(2027, 1, 10));
+    expect(dense.length).toBeGreaterThan(dates.length / 2);
+    expect(dates[0] <= new Date(2026, 9, 1)).toBe(true);
   });
 });

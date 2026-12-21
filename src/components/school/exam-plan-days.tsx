@@ -7,7 +7,7 @@ import { Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MessageActions } from "@/components/shared/message-actions";
 import { clientFailureMessage } from "@/lib/utils/action-error";
-import { MAX_MINUTES, MIN_MINUTES } from "@/lib/school/exam-plan";
+import { detailSteps, MAX_DETAIL, MAX_MINUTES, MIN_MINUTES } from "@/lib/school/exam-plan";
 import {
   deleteExamPlanDay,
   toggleExamPlanDay,
@@ -68,6 +68,7 @@ export function ExamPlanDays({ planId, days }: { planId: string; days: PlanDayRo
           const isToday = isSameDay(day.date, today);
           const missed = !day.done && isBefore(startOfDay(day.date), today);
           const key = format(day.date, "yyyy-MM-dd");
+          const steps = detailSteps(day.detail);
 
           if (editing === day.id) {
             return (
@@ -98,9 +99,9 @@ export function ExamPlanDays({ planId, days }: { planId: string; days: PlanDayRo
                   <textarea
                     name="detail"
                     defaultValue={day.detail ?? ""}
-                    rows={3}
-                    maxLength={400}
-                    aria-label="What to actually do"
+                    rows={6}
+                    maxLength={MAX_DETAIL}
+                    aria-label="What to actually do, one step per line"
                     className="rounded-lg border border-border bg-surface px-2.5 py-2 text-sm"
                   />
                   <label className="flex items-center gap-2 text-xs text-muted">
@@ -181,7 +182,21 @@ export function ExamPlanDays({ planId, days }: { planId: string; days: PlanDayRo
                     <span className={cn("block text-sm font-medium", day.done && "text-muted line-through")}>
                       {day.focus}
                     </span>
-                    {day.detail && <span className="block text-xs text-muted">{day.detail}</span>}
+                    {/* Steps as a list, because that is what they are. A day
+                        written before plans had steps still has its sentence,
+                        and is shown as one rather than as a one-item list. */}
+                    {steps.length > 0 ? (
+                      <span className="mt-0.5 flex flex-col gap-0.5">
+                        {steps.map((step, at) => (
+                          <span key={at} className="flex gap-1.5 text-xs text-muted">
+                            <span aria-hidden className="text-accent">•</span>
+                            <span className="min-w-0 flex-1">{step}</span>
+                          </span>
+                        ))}
+                      </span>
+                    ) : (
+                      day.detail && <span className="block text-xs text-muted">{day.detail}</span>
+                    )}
                   </span>
                 </button>
 

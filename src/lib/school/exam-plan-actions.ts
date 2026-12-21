@@ -7,7 +7,7 @@ import { requireUserId } from "@/lib/auth/require-user";
 import { prisma } from "@/lib/db/prisma";
 import { serverFailureMessage } from "@/lib/utils/action-error";
 import { buildExamPlan } from "./exam-plan-build";
-import { clampMinutes } from "./exam-plan";
+import { clampMinutes, MAX_DETAIL } from "./exam-plan";
 
 export type CreatePlanResult = { planId?: string; error?: string };
 
@@ -16,7 +16,6 @@ export type ActionResult = { error?: string };
 
 /** The same limits the plan was written under — see exam-plan.ts. */
 const MAX_FOCUS = 120;
-const MAX_DETAIL = 400;
 
 /**
  * The planner's button, over the same builder the school AI uses.
