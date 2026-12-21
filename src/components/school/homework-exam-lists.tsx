@@ -1,5 +1,6 @@
 import { format } from "date-fns";
 import { createHomework, toggleHomeworkStatus, createExam, deleteExam } from "@/lib/school/actions";
+import { examDateLabel } from "@/lib/school/exam-date";
 import { sessionLabel } from "@/lib/school/exam-session";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -85,7 +86,7 @@ export function ExamPanel({
             </div>
             <div className="flex items-center gap-2">
               <Badge variant="danger">
-                {format(e.date, "MMM d")}
+                {examDateLabel(e.date)}
                 {sessionLabel(e.session) ? `, ${sessionLabel(e.session)}` : ""}
               </Badge>
               <form action={deleteExam.bind(null, e.id)}>

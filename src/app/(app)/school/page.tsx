@@ -73,13 +73,16 @@ export default async function SchoolPage({
   const milestoneTab = parseMilestoneTab(one("mtab"));
   const milestoneQuery = (one("mq") ?? "").slice(0, 60);
   const schoolProgress = await getSchoolProgress(userId, now);
-  const in14 = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
 
   const [subjects, slots, homework, exams, checklist, school] = await Promise.all([
     prisma.subject.findMany({ where: { userId }, include: { topics: true }, orderBy: { createdAt: "asc" } }),
     prisma.timetableSlot.findMany({ where: { userId }, include: { subject: true } }),
     prisma.homework.findMany({ where: { userId, status: "PENDING" }, include: { subject: true }, orderBy: { dueDate: "asc" }, take: 20 }),
-    prisma.exam.findMany({ where: { userId, date: { gte: now, lte: in14 } }, include: { subject: true }, orderBy: { date: "asc" } }),
+    // Every exam still to come, not a fortnight of them. The deadline that
+    // drives a year of revision is months out, and the only way to delete an
+    // exam is the row in this list — so a window here hid the entry and the
+    // means of fixing it at once. Capped, because a list is still a list.
+    prisma.exam.findMany({ where: { userId, date: { gte: now } }, include: { subject: true }, orderBy: { date: "asc" }, take: 50 }),
     getTodaySchoolChecklist(userId),
     prisma.school.findUnique({ where: { userId }, select: { timetableImage: true } }),
   ]);
