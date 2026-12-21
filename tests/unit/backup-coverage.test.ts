@@ -46,6 +46,11 @@ const EXCLUDED: Record<string, { reason: string; skip: Skip[] }> = {
       "has a userId but no relation on User, so it cannot be included through the user query — loaded and restored by its own query instead",
     skip: ["backup", "restore"],
   },
+  Syllabus: {
+    reason:
+      "a cached copy of Cambridge's own published syllabus, which is public, identical for everyone sitting it, and re-read on demand. Backing it up would put a hundred kilobytes of someone else's document into every backup, per subject, to preserve nothing that cannot be fetched again in a second. It IS wiped, so a restore leaves no half-stale copy behind — the next question re-reads it from Cambridge.",
+    skip: ["backup", "restore"],
+  },
   SchoolAIUpload: {
     reason:
       "photos uploaded to the school AI but not yet sent — scratch that lives for hours, so backing it up would carry rows whose files a restore never writes. Not wiped either: a restore deletes no photo files, so dropping the rows would strand their files with nothing left that knows they exist. Left alone, the sweep takes row and file together within a day.",

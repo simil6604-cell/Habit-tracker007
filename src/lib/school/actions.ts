@@ -57,6 +57,31 @@ export async function updateSubjectLevel(subjectId: string, level: string) {
 }
 
 /**
+ * The Cambridge syllabus code for a subject — 9700, 0580.
+ *
+ * Four digits or nothing. It is used to look up a document on
+ * cambridgeinternational.org, so a value that is not a code has to be
+ * refused here rather than turned into a request for a page that does not
+ * exist; and the code goes into a URL the app composes, so the shape is
+ * checked before it is stored, not after.
+ */
+export async function updateSubjectSyllabusCode(subjectId: string, code: string): Promise<{ error?: string }> {
+  const userId = await requireUserId();
+  const subject = await prisma.subject.findFirst({ where: { id: subjectId, userId } });
+  if (!subject) return { error: "That subject isn't on this account." };
+
+  const trimmed = code.trim();
+  if (trimmed && !/^\d{4}$/.test(trimmed)) {
+    return { error: "A Cambridge syllabus code is four digits, like 9700 or 0580." };
+  }
+
+  await prisma.subject.update({ where: { id: subjectId }, data: { syllabusCode: trimmed || null } });
+  revalidatePath("/school");
+  revalidatePath(`/school/subjects/${subjectId}`);
+  return {};
+}
+
+/**
  * Saves the revision site you work from for a subject. Only http(s) links are
  * kept — the value ends up in an href, and anything else there (javascript:,
  * data:) is a way to run code when you click your own bookmark.

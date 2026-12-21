@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db/prisma";
+import { syllabusAnswer, syllabusForSubject } from "./syllabus-run";
 import { EPISODE_LENGTHS, writeEpisode } from "./podcast-episode";
 import { formatLength, NEW_EPISODE_STYLE } from "./podcast";
 import { archiveExamPlans, buildExamPlan } from "./exam-plan-build";
@@ -300,6 +301,34 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
         return ok(
           `Written. ${rows.length} card${rows.length === 1 ? "" : "s"}${where ? ` on ${where}` : ""} are in their deck and the first review is due today.`
         );
+      },
+    },
+    {
+      name: "look_up_syllabus",
+      description:
+        "Read the official Cambridge syllabus for one of this student's subjects and get back the examined sub-topics and their learning outcomes, word for word, from Cambridge's own published document for the series they are sitting. Use it whenever what is actually examined decides the answer: they ask what they need to know about something, how deep to go, whether something is on their paper, what a command word wants, or you are about to teach a topic and could pitch it at the wrong level or the wrong syllabus. Use it before answering homework questions too, so the answer is in the terms their mark scheme uses. It is the specification, not a revision site: prefer it over your own memory of the subject, and prefer the student's own material (look_up_my_notes) for their teacher's examples and wording. Needs the subject's four-digit syllabus code to be set in the app; if it is not, this says so and the student can add it on the subject's page.",
+      schema: objectSchema({
+        subject: requiredString("The subject to read the syllabus for, as the student calls it."),
+        about: requiredString("What they need from it, in content words — 'osmosis and water potential', 'Pythagoras', 'the command word evaluate'. Not the whole question. English, because the syllabus is in English however they asked."),
+      }),
+      async run(input) {
+        const named = readString(input, "subject", 80);
+        const { subject, subjects } = await findSubject(userId, named);
+        if (!subject) {
+          return failed(
+            `No subject called "${named ?? ""}". This student takes: ${subjectList(subjects)}. A syllabus belongs to a subject, so name one of those.`
+          );
+        }
+
+        const about = readString(input, "about", 200);
+        if (!about) return failed("Say what you need from the syllabus.");
+
+        const looked = await syllabusForSubject(userId, subject.id);
+        if (!looked.ok) return failed(looked.error);
+
+        // Not recorded in "Done in your app": looking something up is not
+        // something that happened to their account.
+        return ok(syllabusAnswer(looked.found, about));
       },
     },
     {

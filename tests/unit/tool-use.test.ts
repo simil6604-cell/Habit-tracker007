@@ -150,6 +150,7 @@ describe("the school tutor's tools", () => {
       "archive_study_plan",
       "log_confusion",
       "look_up_my_notes",
+      "look_up_syllabus",
       "make_flashcards",
       "make_podcast",
       "make_study_plan",

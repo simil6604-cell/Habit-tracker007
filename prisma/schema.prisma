@@ -81,6 +81,7 @@ model User {
   learningLogEntries LearningLogEntry[]
   notePhotos         NotePhoto[]
   documentImports    DocumentImport[]
+  syllabuses         Syllabus[]
   classRecordings    ClassRecording[]
   tutorMessages      TutorMessage[]
   drillVideos        DrillVideo[]
@@ -178,6 +179,11 @@ model Subject {
   // never fetches or copies the site's content, it just puts the page one tap
   // away and tells the AI which material you're revising from.
   revisionUrl        String?
+  // The Cambridge syllabus code this subject is sat under — 9700, 0580.
+  // With it the app can read the official specification for this subject;
+  // without it it has only the subject's name, and Cambridge publishes
+  // several different syllabuses under most of those.
+  syllabusCode       String?
   createdAt          DateTime @default(now())
 
   topics          Topic[]
@@ -1246,6 +1252,35 @@ model NotebookPage {
   updatedAt DateTime        @updatedAt
 
   @@index([userId, updatedAt])
+}
+
+/**
+ * A Cambridge syllabus, as read once and kept.
+ *
+ * The document is public and the same for everyone sitting it, but the row
+ * belongs to an account like every other row here: one owner in one place
+ * is what the ownership test rests on, and a shared table would be the one
+ * exception that has to be reasoned about every time.
+ *
+ * `content` is the parsed document as JSON — units, sub-topics and their
+ * learning outcomes. Kept whole so an answer can quote the specification
+ * word for word without going back to Cambridge for every question.
+ */
+model Syllabus {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  code      String
+  fromYear  Int
+  toYear    Int
+  // How it must be named wherever it is shown, years included.
+  label     String
+  sourceUrl String
+  content   String
+  fetchedAt DateTime @default(now())
+
+  @@unique([userId, code, fromYear])
+  @@index([userId])
 }
 
 model DocumentImport {
