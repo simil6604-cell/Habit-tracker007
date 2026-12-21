@@ -385,6 +385,12 @@ model Exam {
   subject   Subject? @relation(fields: [subjectId], references: [id], onDelete: SetNull)
   title     String
   date      DateTime
+  // Which half of the day it is sat in: "AM" | "PM", null when not stated.
+  // A session rather than a clock time because that is what an exam board
+  // publishes, and because it carries no timezone to get wrong — the rest
+  // of this app reads midnight as "no time given", which stops being true
+  // the moment a row is written outside UTC.
+  session   String?
   weight    String   @default("MEDIUM") // importance
   notes     String?
 

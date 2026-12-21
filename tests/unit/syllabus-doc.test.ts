@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   findInSyllabus,
   isSyllabusCode,
+  parseNumberedSyllabus,
+  parseSkillsSyllabus,
   parseSyllabus,
   parseTimetable,
   type ParsedSyllabus,
@@ -368,5 +370,156 @@ describe("the exam timetable", () => {
     expect(isSyllabusCode("9700/12")).toBe(false);
     expect(isSyllabusCode("Biology")).toBe(false);
     expect(parseTimetable(TIMETABLE, "")).toEqual([]);
+  });
+});
+
+/**
+ * English Language 9093: a syllabus that numbers nothing.
+ *
+ * Cut verbatim, and with the parts that broke the first version kept in:
+ * the paper introductions that belong to no heading, the "continued" that a
+ * page break puts on a repeated heading, and the "A Level content" divider
+ * that is not a paper but ends one.
+ *
+ * The whole document gives 4 papers and 16 entries.
+ */
+const SKILLS = `
+3 Subject content ..........................................................................................................14
+4 Details of the assessment ........................................................................................ 49
+
+         3 Subject content
+
+         AS Level content (Paper 1 and Paper 2)
+         In Paper 1, candidates are primarily assessed on skills and techniques related to reading.
+
+         Paper 1 – Reading
+         Learners are encouraged to read widely throughout their programme of study, continually deepening their
+         appreciation of an increasingly rich array of reading material.
+
+          Knowledge and understanding
+
+          Candidates should be prepared to demonstrate                Examples:
+          knowledge and understanding of:
+          •   the linguistic elements and literary features of        •   parts of speech / word classes, vocabulary,
+              texts                                                       figurative language, phonology, morphology
+
+          Skills and techniques
+
+          •   reading a range of unseen texts
+          •   analysing the ways in which linguistic elements come together in a text to create meaning
+
+         Paper 2 – Writing
+         Using their reading as inspiration, learners should explore and experiment with a similarly extensive variety
+         of genres, styles and contexts in their writing.
+
+          Knowledge and understanding
+
+          •   the conventions of a wide range of written
+              textual forms
+                  Cambridge International AS & A Level English Language 9093 syllabus for 2027 and 2028. Subject content
+
+          Knowledge and understanding continued
+
+          •   the significance of audience in both the design
+              and reception of texts
+
+          Skills and techniques
+
+          •   writing for a specified audience and purpose, to
+              fulfil the brief provided
+
+         A Level content (Paper 3 and Paper 4)
+         At A Level, candidates are required to build upon the knowledge and understanding established at AS Level,
+         and to concentrate their study on four specialised subject areas:
+
+         Paper 3 – Language Analysis
+         Learners should familiarise themselves with a comprehensive set of tools, strategies and conventions.
+
+         Section A: Language change
+         Learners should study how English has changed over time.
+
+          Skills and techniques
+
+          •   analysing data from a corpus
+
+4 Details of the assessment
+`;
+
+describe("a syllabus that numbers nothing", () => {
+  const parsed = parseSyllabus(SKILLS);
+  const body = (number: string) => parsed.entries.find((e) => e.number === number)?.body ?? "";
+
+  it("reads papers as units", () => {
+    expect(parsed.units).toEqual([
+      { number: 1, name: "Reading" },
+      { number: 2, name: "Writing" },
+      { number: 3, name: "Language Analysis" },
+    ]);
+  });
+
+  it("reads each heading under a paper as a sub-topic of it", () => {
+    expect(parsed.entries.map((e) => `${e.number} ${e.name}`)).toEqual([
+      "1.1 Reading — Knowledge and understanding",
+      "1.2 Reading — Skills and techniques",
+      "2.1 Writing — Knowledge and understanding",
+      "2.2 Writing — Skills and techniques",
+      "3.1 Language Analysis — Section A: Language change",
+      "3.2 Language Analysis — Section A: Language change — Skills and techniques",
+    ]);
+  });
+
+  it("quotes a skill verbatim, which is the whole point", () => {
+    expect(body("1.2")).toContain(
+      "analysing the ways in which linguistic elements come together in a text to create meaning"
+    );
+  });
+
+  /**
+   * The bug this was written for: the introduction under "Paper 2 – Writing"
+   * belongs to no heading, and was being written over Paper 1's last entry.
+   */
+  it("does not put a paper's introduction into the paper before it", () => {
+    expect(body("1.2")).not.toContain("Using their reading as inspiration");
+    expect(body("2.1")).not.toContain("Using their reading as inspiration");
+  });
+
+  it("treats a heading continued over a page break as the same sub-topic", () => {
+    expect(parsed.entries.filter((e) => e.name === "Writing — Knowledge and understanding")).toHaveLength(1);
+    expect(body("2.1")).toContain("the conventions of a wide range of written");
+    expect(body("2.1")).toContain("the significance of audience");
+  });
+
+  /** An AS candidate is not examined on Papers 3 and 4, so it must not leak in. */
+  it("ends a paper at the A Level divider, not at the next paper", () => {
+    expect(body("2.2")).toContain("writing for a specified audience");
+    expect(body("2.2")).not.toContain("four specialised subject areas");
+  });
+
+  it("carries the section down onto the headings beneath it", () => {
+    expect(body("3.2")).toContain("analysing data from a corpus");
+    expect(body("3.2")).not.toContain("how English has changed over time");
+  });
+
+  it("drops the running header a page break leaves mid-sub-topic", () => {
+    expect(body("2.1")).not.toContain("Cambridge International AS & A Level English Language");
+    expect(body("2.1")).not.toContain("syllabus for 2027 and 2028");
+  });
+
+  /** The two readings are exclusive: whichever applies, the other finds nothing. */
+  it("finds nothing when the numbered reading is used on this", () => {
+    expect(parseNumberedSyllabus(SKILLS).entries).toEqual([]);
+    expect(parseSkillsSyllabus(A_LEVEL).entries).toEqual([]);
+  });
+
+  it("finds the right paper for a question about it", () => {
+    expect(findInSyllabus(parsed, "how do I analyse an unseen text")[0].number).toBe("1.2");
+  });
+
+  it("leaves a numbered syllabus to the numbered reading", () => {
+    expect(parseSyllabus(A_LEVEL).entries[0].number).toBe("1.1");
+  });
+
+  it("returns nothing for a document with no subject content section", () => {
+    expect(parseSyllabus("Paper 1 – Reading\n\n Skills and techniques\n • read").entries).toEqual([]);
   });
 });

@@ -6,6 +6,7 @@ import { requireUserId } from "@/lib/auth/require-user";
 import { prisma } from "@/lib/db/prisma";
 import { parseRevisionUrl } from "@/lib/utils/revision-url";
 import { SUBJECT_COLORS } from "@/lib/data/cambridge";
+import { readSession } from "./exam-session";
 import { FIXED_PERIOD_TYPES, inferCellPeriodType, type PeriodType } from "./timetable-grid";
 
 export async function createSubject(formData: FormData) {
@@ -199,6 +200,7 @@ export async function createExam(formData: FormData) {
       title: String(formData.get("title") ?? "").trim(),
       subjectId: String(formData.get("subjectId") ?? "") || null,
       date: new Date(date),
+      session: readSession(formData.get("session")),
       weight: String(formData.get("weight") ?? "MEDIUM"),
     },
   });

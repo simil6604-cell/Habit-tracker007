@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db/prisma";
 import { syllabusAnswer, syllabusForSubject } from "./syllabus-run";
+import { readSession } from "./exam-session";
 import { EPISODE_LENGTHS, writeEpisode } from "./podcast-episode";
 import { formatLength, NEW_EPISODE_STYLE } from "./podcast";
 import { archiveExamPlans, buildExamPlan } from "./exam-plan-build";
@@ -230,6 +231,7 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
         title: requiredString("What the exam is, e.g. 'Biology Paper 2' or 'Maths mock'."),
         subject: optionalString("The subject, as the student calls it. Null if you cannot tell."),
         date: requiredString("The day of the exam, as YYYY-MM-DD."),
+        session: optionalString("\"AM\" if it is sat in the morning, \"PM\" in the afternoon. Null unless they said, or the timetable does."),
         notes: optionalString("What it covers, or anything they said about it. Null if nothing."),
       }),
       async run(input) {
@@ -250,6 +252,7 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
             subjectId: subject?.id ?? null,
             title,
             date,
+            session: readSession(readString(input, "session", 8)),
             notes: readString(input, "notes", 1_000),
           },
         });

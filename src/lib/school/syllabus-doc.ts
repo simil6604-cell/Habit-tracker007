@@ -155,22 +155,42 @@ function mergeName(blockNames: string[]): string {
 }
 
 /**
- * The examined content of a syllabus document, as units and sub-topics.
+ * The lines between "3 Subject content" and "4 Details of the assessment",
+ * or none when the document has no such section.
  *
- * Returns empty rather than guessing when the document is not one of these:
- * a wrong but confident topic list is the one outcome worth avoiding, since
- * it would be shown as the official syllabus.
+ * The table of contents names both headings before the sections do, so the
+ * LAST match is the section itself rather than its entry in the contents.
  */
-export function parseSyllabus(raw: string): ParsedSyllabus {
+function contentWindow(raw: string): string[] | null {
   const lines = raw.split("\n");
-
-  // The table of contents names both headings before the sections do, so the
-  // LAST match is the section itself rather than its entry in the contents.
   const start = lines.reduce((at, line, i) => (CONTENT_START.test(line) ? i : at), -1);
   const end = lines.reduce((at, line, i) => (CONTENT_END.test(line) ? i : at), -1);
-  if (start < 0 || end <= start) return { units: [], entries: [] };
+  if (start < 0 || end <= start) return null;
+  return lines.slice(start + 1, end);
+}
 
-  const body = lines.slice(start + 1, end);
+/**
+ * The examined content of a syllabus document, as units and sub-topics.
+ *
+ * Numbered content first, because that is what most syllabuses have and it
+ * carries the real structure. A syllabus with none of it is not broken —
+ * English Language 9093 is a skills subject and numbers nothing — so the
+ * heading-based reading is tried before giving up.
+ *
+ * Returns empty rather than guessing when the document is neither: a wrong
+ * but confident topic list is the one outcome worth avoiding, since it
+ * would be shown as the official syllabus.
+ */
+export function parseSyllabus(raw: string): ParsedSyllabus {
+  const numbered = parseNumberedSyllabus(raw);
+  if (numbered.entries.length > 0) return numbered;
+  return parseSkillsSyllabus(raw);
+}
+
+/** The reading for a syllabus that numbers its content: 1, 1.1, 1.2, C6.1. */
+export function parseNumberedSyllabus(raw: string): ParsedSyllabus {
+  const body = contentWindow(raw);
+  if (!body) return { units: [], entries: [] };
 
   // Every numbered line, before deciding which of them are headings. The
   // decision needs to see what comes after a line, so it cannot be made
@@ -297,6 +317,125 @@ export function parseSyllabus(raw: string): ParsedSyllabus {
     .map((number) => ({ number, name: unitNames.get(number) ?? "" }));
 
   return { units, entries };
+}
+
+/**
+ * "Paper 1 – Reading" — how a skills subject divides its content.
+ *
+ * English Language 9093 has no numbered content at all: there is nothing to
+ * learn in the sense that 0610 has 61 things to learn, only things to be
+ * able to do. Its subject content is organised by the paper that examines
+ * it, and the paper number is the only number in it.
+ */
+const SKILLS_PAPER = /^\s{2,}Paper (\d{1,2})\s*[–—-]\s*(\S.*?)\s*$/;
+
+/**
+ * The headings inside one paper's content.
+ *
+ * Two fixed ones, which every paper has, and the section headings that
+ * Papers 3 and 4 add above them. Nothing else counts: the prose between
+ * them is content, and a line of it capitalised like a heading must not
+ * start a new entry.
+ */
+const SKILLS_HEADING =
+  /^\s{2,}(Knowledge and understanding|Skills and techniques|Section [A-Z]:\s*\S.*?)(\s+continued)?\s*$/;
+
+/** A section heading governs the Knowledge/Skills headings beneath it. */
+const SKILLS_SECTION = /^Section [A-Z]:/;
+
+/**
+ * "A Level content (Paper 3 and Paper 4)" — the stage divider.
+ *
+ * It is not a paper, so it was not closing the entry above it, and Paper
+ * 2's skills list came out with the whole A Level preamble stuck on the
+ * end. For a student sitting AS this year that is not a harmless extra: it
+ * is content they are not examined on, quoted inside content they are.
+ */
+const SKILLS_STAGE = /^\s{2,}(?:AS|A) Level content\b/;
+
+/**
+ * The reading for a syllabus that numbers nothing and lists skills instead.
+ *
+ * The result is shaped like the numbered one on purpose — a unit per paper,
+ * an entry per heading — so that searching, quoting and everything
+ * downstream works without knowing which kind of document it came from.
+ * The entry name carries its paper and, on Papers 3 and 4, its section,
+ * because "Skills and techniques" on its own says nothing about which
+ * skills.
+ */
+export function parseSkillsSyllabus(raw: string): ParsedSyllabus {
+  const body = contentWindow(raw);
+  if (!body) return { units: [], entries: [] };
+
+  const units: SyllabusUnit[] = [];
+  const entries: SyllabusEntry[] = [];
+  let paper: { number: number; name: string } | null = null;
+  let section = "";
+  /**
+   * Where the entry being filled sits in `entries`, rather than "the last
+   * one pushed".
+   *
+   * A paper's own introduction sits between its heading and its first
+   * sub-heading, and belongs to neither. Closing against the last entry
+   * pushed wrote that introduction over the final entry of the PREVIOUS
+   * paper — Paper 1's "Skills and techniques" came out holding Paper 2's
+   * opening paragraph.
+   */
+  let open = -1;
+  let lines: string[] = [];
+
+  const close = () => {
+    if (open >= 0) entries[open].body = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    open = -1;
+    lines = [];
+  };
+
+  for (const line of body) {
+    if (SKILLS_STAGE.test(line)) {
+      close();
+      paper = null;
+      section = "";
+      continue;
+    }
+
+    const header = SKILLS_PAPER.exec(line);
+    if (header) {
+      close();
+      const number = Number(header[1]);
+      paper = { number, name: tidy(header[2]) };
+      section = "";
+      if (!units.some((unit) => unit.number === number)) units.push({ number, name: paper.name });
+      continue;
+    }
+    if (!paper) continue;
+
+    const heading = SKILLS_HEADING.exec(line);
+    if (heading) {
+      const what = tidy(heading[1]);
+      if (SKILLS_SECTION.test(what)) section = what;
+      const name = [paper.name, SKILLS_SECTION.test(what) ? "" : section, what]
+        .filter(Boolean)
+        .join(" — ");
+
+      // "Knowledge and understanding continued" after a page break, and the
+      // same heading reprinted on the next page, are both the same entry.
+      if (open >= 0 && entries[open].name === name) continue;
+
+      close();
+      const within = entries.filter((entry) => entry.unit === paper!.number).length + 1;
+      open = entries.push({ number: `${paper.number}.${within}`, unit: paper.number, name, body: "" }) - 1;
+      continue;
+    }
+
+    if (FURNITURE.test(line) || !line.trim() || open < 0) continue;
+    lines.push(line.trim());
+  }
+  close();
+
+  // A heading with nothing under it is a layout artefact, not content, and a
+  // paper left with no content at all is not a unit of anything.
+  const kept = entries.filter((entry) => entry.body);
+  return { units: units.filter((unit) => kept.some((entry) => entry.unit === unit.number)), entries: kept };
 }
 
 /**
