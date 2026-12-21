@@ -53,9 +53,19 @@ describe("reviewBucket", () => {
   });
 
   it("calls a card due later today due today", () => {
-    const endOfToday = new Date();
-    endOfToday.setHours(23, 30, 0, 0);
-    expect(reviewBucket(endOfToday, 3)).toBe("DUE_TODAY");
+    // A fixed morning, not the real clock. Reading the hour off `new Date()`
+    // and then asking about 23:30 meant that between half past eleven and
+    // midnight the "later today" card was in the past, and this test failed
+    // for half an hour a day with nothing wrong in the code.
+    const morning = new Date(2027, 4, 10, 9, 0, 0);
+    const lateTonight = new Date(2027, 4, 10, 23, 30, 0);
+    expect(reviewBucket(lateTonight, 3, morning)).toBe("DUE_TODAY");
+  });
+
+  it("calls that same card overdue once the evening has passed it", () => {
+    const lateTonight = new Date(2027, 4, 10, 23, 30, 0);
+    const laterStill = new Date(2027, 4, 10, 23, 45, 0);
+    expect(reviewBucket(lateTonight, 3, laterStill)).toBe("NEEDS_REVIEW");
   });
 
   it("only calls a card mastered once its gap has grown past three weeks", () => {

@@ -34,8 +34,11 @@ export function schedule(
   return { interval, easeFactor, repetitions, dueDate };
 }
 
-export function reviewBucket(dueDate: Date, interval: number): "NEEDS_REVIEW" | "DUE_TODAY" | "MASTERED" {
-  const now = new Date();
+export function reviewBucket(
+  dueDate: Date,
+  interval: number,
+  now: Date = new Date()
+): "NEEDS_REVIEW" | "DUE_TODAY" | "MASTERED" {
   if (dueDate < now) return "NEEDS_REVIEW";
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const endOfToday = new Date(startOfToday.getTime() + 24 * 60 * 60 * 1000);
