@@ -200,6 +200,11 @@ async function wipe(tx: Prisma.TransactionClient, userId: string): Promise<void>
   // "replaces everything" restore and the new one stacks on top of it.
   await tx.timetableSlot.deleteMany({ where: { userId } });
   await tx.subject.deleteMany({ where: { userId } });
+  // The cached Cambridge syllabuses are not in a backup and so are not
+  // written back; they are wiped all the same, so a restore does not leave
+  // a copy behind that belongs to the subjects it just deleted. The next
+  // question re-reads it from Cambridge.
+  await tx.syllabus.deleteMany({ where: { userId } });
   await tx.school.deleteMany({ where: { userId } });
   await tx.homework.deleteMany({ where: { userId } });
   await tx.exam.deleteMany({ where: { userId } });

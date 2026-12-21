@@ -1,5 +1,6 @@
 import { format } from "date-fns";
 import { createHomework, toggleHomeworkStatus, createExam, deleteExam } from "@/lib/school/actions";
+import { sessionLabel } from "@/lib/school/exam-session";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Trash2 } from "lucide-react";
@@ -50,11 +51,11 @@ export function ExamPanel({
   exams,
   subjects,
 }: {
-  exams: { id: string; title: string; date: Date; weight: string; subject: { name: string } | null }[];
+  exams: { id: string; title: string; date: Date; session: string | null; weight: string; subject: { name: string } | null }[];
   subjects: SubjectOption[];
 }) {
   return (
-    <div className="flex flex-col gap-3">
+    <div data-testid="exam-panel" className="flex flex-col gap-3">
       <form action={createExam} className="flex flex-wrap gap-2">
         <input name="title" required placeholder="Exam title" className="flex-1 rounded-lg border border-border bg-surface px-3 py-2 text-sm" />
         <select name="subjectId" className="rounded-lg border border-border bg-surface px-2 py-2 text-sm">
@@ -66,6 +67,11 @@ export function ExamPanel({
           ))}
         </select>
         <input name="date" type="date" required className="rounded-lg border border-border bg-surface px-2 py-2 text-sm" />
+        <select name="session" aria-label="Session" className="rounded-lg border border-border bg-surface px-2 py-2 text-sm">
+          <option value="">Session…</option>
+          <option value="AM">Morning</option>
+          <option value="PM">Afternoon</option>
+        </select>
         <Button type="submit" size="sm" variant="secondary">Add</Button>
       </form>
 
@@ -78,7 +84,10 @@ export function ExamPanel({
               {e.subject && <p className="text-xs text-muted">{e.subject.name}</p>}
             </div>
             <div className="flex items-center gap-2">
-              <Badge variant="danger">{format(e.date, "MMM d, HH:mm")}</Badge>
+              <Badge variant="danger">
+                {format(e.date, "MMM d")}
+                {sessionLabel(e.session) ? `, ${sessionLabel(e.session)}` : ""}
+              </Badge>
               <form action={deleteExam.bind(null, e.id)}>
                 <button type="submit" className="text-muted hover:text-danger">
                   <Trash2 size={14} />

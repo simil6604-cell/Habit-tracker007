@@ -114,13 +114,37 @@ export async function buildExamPlan(
     };
   }
 
+  /*
+   * What goes wrong, not just how far along they are.
+   *
+   * A percentage says a topic is weak; it does not say why, so a plan built
+   * from percentages alone can only tell them to do the topic again. The
+   * weakness note and the last thing they logged as not understood are their
+   * own account of what stopped them, and a day that starts there is the
+   * difference between revising a topic twice and getting past it.
+   */
+  const confusions = await prisma.learningLogEntry.findMany({
+    where: { userId, type: "CONFUSED", topic: { subjectId: exam.subjectId ?? "__none__" } },
+    orderBy: { createdAt: "desc" },
+    take: 40,
+    select: { content: true, topicId: true },
+  });
+  const confusionByTopic = new Map<string, string>();
+  for (const entry of confusions) {
+    if (entry.topicId && !confusionByTopic.has(entry.topicId)) confusionByTopic.set(entry.topicId, entry.content);
+  }
+
   const topics: WeakTopic[] = (exam.subject?.topics ?? [])
-    .map((t) => ({ name: t.name, progressPct: t.progressPct }))
+    .map((t) => ({
+      name: t.name,
+      progressPct: t.progressPct,
+      note: t.weaknessNote?.trim() || confusionByTopic.get(t.id) || null,
+    }))
     .sort((a, b) => a.progressPct - b.progressPct)
     .slice(0, 20);
 
   const trimmedBrief = (options.brief ?? "").trim().slice(0, 500) || null;
-  const base = fallbackPlan(dates, topics, subjectName ?? "This subject");
+  const base = fallbackPlan(dates, topics, subjectName ?? "This subject", exam.date);
   let days: PlanDay[] = base;
 
   if (isRealAIConfigured) {
@@ -156,7 +180,11 @@ export async function buildExamPlan(
       const system = buildAcademicSystemPrompt(school?.educationSystem, exam.subject);
       const reply = await getAIProvider().generate(
         planPrompt(subjectName ?? "This subject", exam.title, exam.date, dates, topics, trimmedBrief, free),
-        { system, maxTokens: 4000 }
+        // Steps for every day of a months-long run-up is several times the
+        // reply a sentence a day was. Cut short, the tail of the plan falls
+        // back to the rule-based days — a worse plan, for no saving worth
+        // having.
+        { system, maxTokens: 16_000 }
       );
       days = parsePlan(reply, dates, base);
     } catch {

@@ -1,8 +1,11 @@
 import { prisma } from "@/lib/db/prisma";
+import { syllabusAnswer, syllabusForSubject } from "./syllabus-run";
+import { readSession } from "./exam-session";
 import { EPISODE_LENGTHS, writeEpisode } from "./podcast-episode";
 import { formatLength, NEW_EPISODE_STYLE } from "./podcast";
 import { archiveExamPlans, buildExamPlan } from "./exam-plan-build";
 import { studyMaterialBlock } from "./study-material";
+import { MAX_TOPICS_PER_CALL, newTopics } from "./topic-list";
 import {
   objectSchema,
   optionalString,
@@ -228,6 +231,7 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
         title: requiredString("What the exam is, e.g. 'Biology Paper 2' or 'Maths mock'."),
         subject: optionalString("The subject, as the student calls it. Null if you cannot tell."),
         date: requiredString("The day of the exam, as YYYY-MM-DD."),
+        session: optionalString("\"AM\" if it is sat in the morning, \"PM\" in the afternoon. Null unless they said, or the timetable does."),
         notes: optionalString("What it covers, or anything they said about it. Null if nothing."),
       }),
       async run(input) {
@@ -248,6 +252,7 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
             subjectId: subject?.id ?? null,
             title,
             date,
+            session: readSession(readString(input, "session", 8)),
             notes: readString(input, "notes", 1_000),
           },
         });
@@ -302,6 +307,34 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
       },
     },
     {
+      name: "look_up_syllabus",
+      description:
+        "Read the official Cambridge syllabus for one of this student's subjects and get back the examined sub-topics and their learning outcomes, word for word, from Cambridge's own published document for the series they are sitting. Use it whenever what is actually examined decides the answer: they ask what they need to know about something, how deep to go, whether something is on their paper, what a command word wants, or you are about to teach a topic and could pitch it at the wrong level or the wrong syllabus. Use it before answering homework questions too, so the answer is in the terms their mark scheme uses. It is the specification, not a revision site: prefer it over your own memory of the subject, and prefer the student's own material (look_up_my_notes) for their teacher's examples and wording. Needs the subject's four-digit syllabus code to be set in the app; if it is not, this says so and the student can add it on the subject's page.",
+      schema: objectSchema({
+        subject: requiredString("The subject to read the syllabus for, as the student calls it."),
+        about: requiredString("What they need from it, in content words — 'osmosis and water potential', 'Pythagoras', 'the command word evaluate'. Not the whole question. English, because the syllabus is in English however they asked."),
+      }),
+      async run(input) {
+        const named = readString(input, "subject", 80);
+        const { subject, subjects } = await findSubject(userId, named);
+        if (!subject) {
+          return failed(
+            `No subject called "${named ?? ""}". This student takes: ${subjectList(subjects)}. A syllabus belongs to a subject, so name one of those.`
+          );
+        }
+
+        const about = readString(input, "about", 200);
+        if (!about) return failed("Say what you need from the syllabus.");
+
+        const looked = await syllabusForSubject(userId, subject.id);
+        if (!looked.ok) return failed(looked.error);
+
+        // Not recorded in "Done in your app": looking something up is not
+        // something that happened to their account.
+        return ok(syllabusAnswer(looked.found, about));
+      },
+    },
+    {
       name: "look_up_my_notes",
       description:
         "Search everything this student has in the app — the notes a document was read into, the pages of their notebook, the cards in their deck, and the things they marked as not understood — and read back the pieces that are about a given thing. Use it BEFORE explaining anything that could be in their own material: their slides have their teacher's definitions, their examples and the exact wording the exam board wants, and an explanation from your own knowledge that contradicts their notes is worse than no explanation. Use it when they say 'explain this', 'what does this mean', 'test me on this' or name a topic at all. If it finds nothing, say so and answer from your own knowledge.",
@@ -331,6 +364,73 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
         // be noise on top of the answer it already gave.
         return ok(
           `Their own material on "${about}" follows. Explain from THIS — their definitions, their examples, their wording — and say where it came from.\n\n${found}`
+        );
+      },
+    },
+    {
+      name: "make_topics",
+      description:
+        `Write the topic list for a subject into the app, so the student revises by topic instead of by whatever they happened to type. Topics drive the daily lesson, the progress map and spaced repetition: a subject with no topics has none of those. Up to ${MAX_TOPICS_PER_CALL} at a time, and ones they already have are skipped, so running it again after they import more only adds the difference. Where the topics come from decides how you must present them, and \`source\` says which: look_up_my_notes FIRST, and if their own syllabus or scheme of work is in there, read the topics out of it and send source "material". Only when they have nothing of the sort, draft the list from the published syllabus for that subject and level and send source "draft" — then say in your answer that it is your draft, not the official document, and offer to redo it from their syllabus PDF if they upload one.`,
+      schema: objectSchema({
+        subject: requiredString("The subject these topics belong to, as the student calls it."),
+        source: requiredString(
+          'Where the topics came from: "material" when you read them out of something of theirs in this app, "draft" when you wrote them from your own knowledge of the syllabus.'
+        ),
+        topics: {
+          type: "array",
+          description: `The topics, in syllabus order, up to ${MAX_TOPICS_PER_CALL}.`,
+          items: objectSchema({
+            name: requiredString("The topic as the syllabus names it, without its numbering — 'Price elasticity of demand'."),
+            unit: optionalString("The unit or paper it sits under, when the syllabus groups them. Null if it does not."),
+          }),
+        },
+      }),
+      async run(input) {
+        const named = readString(input, "subject", 80);
+        const { subject, subjects } = await findSubject(userId, named);
+        if (!subject) {
+          return failed(
+            `No subject called "${named ?? ""}". This student takes: ${subjectList(subjects)}. Topics hang off a subject, so name one of those.`
+          );
+        }
+
+        const proposed = readObjects(input, "topics", MAX_TOPICS_PER_CALL).map((topic) => ({
+          name: readString(topic, "name", 200) ?? "",
+          unit: readString(topic, "unit", 200),
+        }));
+
+        // Scoped through the subject's owner as well as its id. The subject
+        // was already read under this account, so this adds nothing a bug
+        // could not take away — which is the point of the rule.
+        const existing = await prisma.topic.findMany({
+          where: { subjectId: subject.id, subject: { userId } },
+          select: { name: true },
+        });
+        const rows = newTopics(proposed, existing.map((topic) => topic.name));
+
+        if (rows.length === 0) {
+          return failed(
+            existing.length > 0
+              ? `Nothing new — ${subject.name} already has those topics. Tell them so rather than making a second set.`
+              : "None of those are usable topic names. Send the topics themselves, not headings like 'Contents' or 'Assessment objectives'."
+          );
+        }
+
+        for (const row of rows) {
+          await prisma.topic.create({
+            data: { subjectId: subject.id, name: row.name, parentTopic: row.unit },
+          });
+        }
+
+        const drafted = (readString(input, "source", 20) ?? "").toLowerCase().startsWith("draft");
+        record(`Added ${rows.length} topic${rows.length === 1 ? "" : "s"} to ${subject.name}`);
+        return ok(
+          `Written. ${subject.name} now has ${rows.length} more topic${rows.length === 1 ? "" : "s"}: ${rows
+            .map((row) => row.name)
+            .join(", ")}. Today's lesson will start picking from them. ` +
+            (drafted
+              ? "These are YOUR draft of the syllabus, not the official document — say that plainly in your answer, in one line, and offer to redo them from their own syllabus PDF if they upload it. Do not call them the official syllabus."
+              : "Say which of their documents you took them from.")
         );
       },
     },

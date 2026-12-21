@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { TopicsTable } from "@/components/school/topics-table";
 import { SubjectWeaknesses } from "@/components/school/subject-weaknesses";
 import { SubjectLevelPicker } from "@/components/school/subject-level-picker";
+import { SyllabusCodeField } from "@/components/school/syllabus-code-field";
 import { RevisionSourceCard } from "@/components/school/revision-source-card";
 import { StuckLinks } from "@/components/school/stuck-links";
 import { subjectSetup } from "@/lib/school/revision-setup";
@@ -44,11 +45,15 @@ export default async function SubjectDetailPage({ params }: { params: Promise<{ 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+        {/* Wraps: on a phone the title, the badge, the level and the
+            syllabus code do not fit on one line, and without this the last
+            of them is cut off at the edge of the screen. */}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <span className="h-4 w-4 rounded-full" style={{ backgroundColor: subject.color }} />
           <h1 className="text-2xl font-semibold tracking-tight">{subject.name}</h1>
           {subject.isExamSubject && <Badge variant="warning">Exam subject</Badge>}
           <SubjectLevelPicker subjectId={subject.id} level={subject.level} systems={systems} />
+          <SyllabusCodeField subjectId={subject.id} code={subject.syllabusCode} />
         </div>
         <div className="flex gap-2">
           <Link href={`/school/subjects/${subject.id}/quiz`}>

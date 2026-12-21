@@ -6,6 +6,7 @@ import { requireUserId } from "@/lib/auth/require-user";
 import { prisma } from "@/lib/db/prisma";
 import { parseRevisionUrl } from "@/lib/utils/revision-url";
 import { SUBJECT_COLORS } from "@/lib/data/cambridge";
+import { readSession } from "./exam-session";
 import { FIXED_PERIOD_TYPES, inferCellPeriodType, type PeriodType } from "./timetable-grid";
 
 export async function createSubject(formData: FormData) {
@@ -54,6 +55,31 @@ export async function updateSubjectLevel(subjectId: string, level: string) {
   });
   revalidatePath("/school");
   revalidatePath(`/school/subjects/${subjectId}`);
+}
+
+/**
+ * The Cambridge syllabus code for a subject — 9700, 0580.
+ *
+ * Four digits or nothing. It is used to look up a document on
+ * cambridgeinternational.org, so a value that is not a code has to be
+ * refused here rather than turned into a request for a page that does not
+ * exist; and the code goes into a URL the app composes, so the shape is
+ * checked before it is stored, not after.
+ */
+export async function updateSubjectSyllabusCode(subjectId: string, code: string): Promise<{ error?: string }> {
+  const userId = await requireUserId();
+  const subject = await prisma.subject.findFirst({ where: { id: subjectId, userId } });
+  if (!subject) return { error: "That subject isn't on this account." };
+
+  const trimmed = code.trim();
+  if (trimmed && !/^\d{4}$/.test(trimmed)) {
+    return { error: "A Cambridge syllabus code is four digits, like 9700 or 0580." };
+  }
+
+  await prisma.subject.update({ where: { id: subjectId }, data: { syllabusCode: trimmed || null } });
+  revalidatePath("/school");
+  revalidatePath(`/school/subjects/${subjectId}`);
+  return {};
 }
 
 /**
@@ -174,6 +200,7 @@ export async function createExam(formData: FormData) {
       title: String(formData.get("title") ?? "").trim(),
       subjectId: String(formData.get("subjectId") ?? "") || null,
       date: new Date(date),
+      session: readSession(formData.get("session")),
       weight: String(formData.get("weight") ?? "MEDIUM"),
     },
   });

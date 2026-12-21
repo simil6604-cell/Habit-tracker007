@@ -1,8 +1,19 @@
 // Reference lists only: subject names and education-system labels.
-// This app never invents official Cambridge syllabus CONTENT (topics, grade
-// boundaries, past papers). Detailed syllabus breakdowns must be imported
-// from the official Cambridge International documents by the user, or
-// entered manually under a subject's Topics screen.
+//
+// Nothing in this file is syllabus CONTENT — no topics, grade boundaries or
+// past papers — and nothing here is generated. A topic list comes from one
+// of three places, in this order of trust: the student's own syllabus or
+// scheme of work, read out of a document they imported; typed in by hand
+// under a subject's Topics screen; or, when they have neither and ask for
+// it, drafted by the tutor with `make_topics`.
+//
+// That third one used to be refused outright, on the grounds that a syllabus
+// outline which is plausible and wrong is worse than none. The refusal was
+// wrong in practice: it left a student revising by whatever they happened to
+// type, which is not more accurate, only less organised. So the draft is
+// allowed and labelled — the tool makes the tutor say it is a draft and
+// offer to redo it from the real document. What is still never done is
+// presenting a drafted outline as the official syllabus.
 
 export const EDUCATION_SYSTEMS = [
   { value: "IGCSE", label: "Cambridge IGCSE" },

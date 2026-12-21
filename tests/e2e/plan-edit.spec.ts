@@ -27,7 +27,7 @@ const iso = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
 /** Three days of run-up, starting today, and the plan they belong to. */
-async function aPlanFor(email: string) {
+async function aPlanFor(email: string, firstDayDetail?: string) {
   const prisma = testPrisma();
   try {
     const user = await prisma.user.findUniqueOrThrow({ where: { email } });
@@ -47,7 +47,10 @@ async function aPlanFor(email: string) {
           create: days.map((date, i) => ({
             date,
             focus: `Day ${i + 1}: price system`,
-            detail: "Redraw the diagrams, then one timed data response.",
+            detail:
+              i === 0 && firstDayDetail
+                ? firstDayDetail
+                : "Redraw the diagrams, then one timed data response.",
             minutes: 120,
           })),
         },
@@ -193,4 +196,43 @@ test("ticking a day still works, and a failure does not kill the page", async ({
   await expect(page.getByText(/didn't get through/i)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/This page didn't load/)).toHaveCount(0);
   await expect(page.getByTestId("exam-plan-days")).toBeVisible();
+});
+
+/**
+ * A day of steps, which is what a plan is made of now.
+ *
+ * Five steps run well past the 400 characters a day's detail used to be
+ * capped at, and the cap was enforced on save — so opening the editor to fix
+ * one word in step one and pressing Save silently deleted step five. The
+ * round trip is the test; the bullets being on screen is the easy half.
+ */
+const FIVE_STEPS = [
+  "- Start with what tripped you up: I mix up a shift of the curve with a movement along it",
+  "- Write the definition of price elasticity of demand from memory, then check it against your own notes",
+  "- Redraw the elastic and inelastic diagrams side by side and label both axes properly",
+  "- Answer Q4 of the June 2024 Paper 2 data response with your notes closed, timed, then mark it against the mark scheme",
+  "- Rate yourself again afterwards — you are on 30% here",
+].join("\n");
+
+test("a day of steps is shown as steps, and survives being edited", async ({ page }) => {
+  const email = await register(page);
+  const { planId, keys } = await aPlanFor(email, FIVE_STEPS);
+
+  await page.goto(`/school/plan/${planId}`);
+
+  // Steps, not one run-on paragraph: each is its own line, and the last one
+  // is on screen rather than cut off.
+  await expect(page.getByText("Start with what tripped you up:", { exact: false })).toBeVisible();
+  await expect(page.getByText("you are on 30% here", { exact: false })).toBeVisible();
+  await expect(page.getByText(FIVE_STEPS)).toHaveCount(0);
+
+  // Open the editor and save without changing anything. Before the cap was
+  // raised this is exactly where the last two steps disappeared.
+  await page.getByTestId(`edit-plan-day-${keys[0]}`).click();
+  await page.getByTestId(`save-plan-day-${keys[0]}`).click();
+  await expect(page.getByTestId(`edit-plan-day-form-${keys[0]}`)).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.getByText("you are on 30% here", { exact: false })).toBeVisible();
+  await expect(page.getByText("Answer Q4 of the June 2024 Paper 2", { exact: false })).toBeVisible();
 });
