@@ -153,6 +153,7 @@ describe("the school tutor's tools", () => {
       "make_flashcards",
       "make_podcast",
       "make_study_plan",
+      "make_topics",
       "rate_topic",
     ]);
     for (const name of names) expect(SCHOOL_AI_STYLE_PROMPT, name).toContain(name);

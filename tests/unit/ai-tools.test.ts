@@ -100,6 +100,7 @@ vi.mock("@/lib/db/prisma", () => ({
       }),
     },
     topic: {
+      create: creator("topic"),
       findMany: vi.fn(async ({ where }: { where: unknown }) => {
         seen.push({ model: "topic", where });
         return topics;
@@ -141,6 +142,87 @@ beforeEach(() => {
   ];
   topics = [{ id: "top-osm", name: "Osmosis", progressPct: 30 }];
   exams = [];
+});
+
+describe("writing a subject's topic list", () => {
+  it("writes the topics, cleaned, under the named subject", async () => {
+    const { byName, done } = toolSet();
+    const outcome = await byName("make_topics").run({
+      subject: "biology",
+      source: "material",
+      topics: [
+        { name: "1.1 Cell structure", unit: "1 Cells" },
+        { name: "Contents", unit: null },
+        { name: "3) Enzymes", unit: null },
+      ],
+    });
+
+    expect(outcome.ok).toBe(true);
+    // The heading numbering is gone, the syllabus front matter is not a topic.
+    expect(created.topic.map((row) => row.name)).toEqual(["Cell structure", "Enzymes"]);
+    expect(created.topic[0]).toMatchObject({ subjectId: "sub-bio", parentTopic: "Cells" });
+    expect(done[0]).toBe("Added 2 topics to Biology");
+  });
+
+  it("reads what the subject already has under this account, and skips it", async () => {
+    const { byName } = toolSet();
+    const outcome = await byName("make_topics").run({
+      subject: "Biology",
+      source: "material",
+      topics: [{ name: "osmosis!", unit: null }, { name: "Diffusion", unit: null }],
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(created.topic.map((row) => row.name)).toEqual(["Diffusion"]);
+    // Scoped through the owner, not by subject id alone.
+    const read = seen.filter((q) => q.model === "topic").at(-1)!;
+    expect(JSON.stringify(read.where)).toContain("user-1");
+  });
+
+  it("says so rather than writing a second set when they already have them all", async () => {
+    const { byName } = toolSet();
+    const outcome = await byName("make_topics").run({
+      subject: "Biology",
+      source: "material",
+      topics: [{ name: "Osmosis", unit: null }],
+    });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.message).toMatch(/already has those topics/i);
+    expect(created.topic).toBeUndefined();
+  });
+
+  it("writes nothing for a subject this student doesn't take, and names the ones they do", async () => {
+    const { byName } = toolSet();
+    const outcome = await byName("make_topics").run({
+      subject: "Economics",
+      source: "draft",
+      topics: [{ name: "Scarcity", unit: null }],
+    });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.message).toContain("Biology");
+    expect(created.topic).toBeUndefined();
+  });
+
+  it("makes the tutor own a drafted syllabus as a draft", async () => {
+    // The whole reason drafting is allowed at all: it is labelled. A list
+    // the student believes is the official syllabus is worse than none.
+    const { byName } = toolSet();
+    const drafted = await byName("make_topics").run({
+      subject: "Mathematics",
+      source: "draft",
+      topics: [{ name: "Quadratic equations", unit: null }],
+    });
+    expect(drafted.message).toMatch(/draft/i);
+    expect(drafted.message).toMatch(/not the official/i);
+
+    const read = await byName("make_topics").run({
+      subject: "Mathematics",
+      source: "material",
+      topics: [{ name: "Differentiation", unit: null }],
+    });
+    expect(read.message).not.toMatch(/draft/i);
+    expect(read.message).toMatch(/which of their documents/i);
+  });
 });
 
 describe("adding homework", () => {
