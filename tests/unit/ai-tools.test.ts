@@ -789,3 +789,59 @@ describe("the account scope, read off the source", () => {
     expect(source).not.toMatch(/prisma\.\w+\.delete/);
   });
 });
+
+/**
+ * The limit that took the tutor down.
+ *
+ * The API counts union-typed parameters across every schema in a request
+ * and refuses the lot above sixteen. The school panel sends eleven tools
+ * at once, so the budget is spent collectively: one more optional argument
+ * anywhere in this file, written as a union, and every tool-carrying
+ * request from that panel comes back 400 — the tutor falls silently to its
+ * built-in answers and nothing on the page says why.
+ *
+ * Counted here rather than trusted, because the failure is invisible from
+ * the code: each tool is fine on its own.
+ */
+describe("the tool schemas stay inside the API's union budget", () => {
+  const UNION_LIMIT = 16;
+
+  function countUnions(node: unknown): number {
+    if (Array.isArray(node)) return node.reduce<number>((n, child) => n + countUnions(child), 0);
+    if (!node || typeof node !== "object") return 0;
+    const record = node as Record<string, unknown>;
+    const isUnion = Array.isArray(record.anyOf) || Array.isArray(record.oneOf) || Array.isArray(record.type);
+    const below = Object.values(record).reduce<number>((n, child) => n + countUnions(child), 0);
+    return (isUnion ? 1 : 0) + below;
+  }
+
+  it("counts a union when there is one, so the count below means something", () => {
+    expect(countUnions({ anyOf: [{ type: "string" }, { type: "null" }] })).toBe(1);
+    expect(countUnions({ a: { type: ["string", "null"] }, b: { oneOf: [] } })).toBe(2);
+    expect(countUnions({ properties: { a: { type: "string" } } })).toBe(0);
+  });
+
+  it("sends no union-typed parameter at all, which is the only count that cannot creep", () => {
+    const { tools } = schoolAITools("user-1");
+    expect(tools.length).toBeGreaterThanOrEqual(10);
+    const total = tools.reduce((n, tool) => n + countUnions(tool.schema), 0);
+    expect(total).toBeLessThanOrEqual(UNION_LIMIT);
+    expect(total).toBe(0);
+  });
+
+  it("still tells the model how to leave an optional argument out", () => {
+    const { tools } = schoolAITools("user-1");
+    const addExam = tools.find((t) => t.name === "add_exam");
+    const subject = (addExam!.schema.properties as Record<string, { description: string }>).subject;
+    expect(subject.description).toMatch(/empty string/i);
+  });
+
+  it("keeps every property in required, which strict mode demands", () => {
+    const { tools } = schoolAITools("user-1");
+    for (const tool of tools) {
+      const names = Object.keys(tool.schema.properties as Record<string, unknown>);
+      expect([...(tool.schema.required as string[])].sort()).toEqual([...names].sort());
+      expect(tool.schema.additionalProperties).toBe(false);
+    }
+  });
+});
