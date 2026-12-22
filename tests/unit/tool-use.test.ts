@@ -35,14 +35,29 @@ describe("a tool definition on the wire", () => {
     expect(definition.input_schema.required).toEqual(Object.keys(definition.input_schema.properties));
   });
 
-  it("spells an optional argument as anyOf, not as a list of types", () => {
-    // `type: ["string", "null"]` is not in the subset strict mode accepts,
-    // and a schema it does not accept is a 400 on every request that carries
-    // a tool — which is all of them, once the tutor has hands.
-    expect(optionalString("a subject")).toEqual({
-      anyOf: [{ type: "string" }, { type: "null" }],
-      description: "a subject",
-    });
+  it("spells an optional argument without a union at all", () => {
+    // It used to be `anyOf: [string, null]`, which strict mode accepts and
+    // which worked — until the API began counting union-typed parameters
+    // across every schema in a request and refusing above sixteen. The
+    // school panel sends eleven tools with seventeen optional strings
+    // between them, so every tool-carrying request from it came back 400
+    // and the tutor fell silently to its built-in answers.
+    //
+    // So optionality is a plain string now, and the empty string means
+    // "left out" — which readString already reads as absent.
+    const schema = optionalString("a subject");
+    expect(schema).not.toHaveProperty("anyOf");
+    expect(schema.type).toBe("string");
+    expect(schema.description).toMatch(/^a subject/);
+    expect(schema.description).toMatch(/empty string/i);
+  });
+
+  it("reads that empty string back as nothing given", () => {
+    // The two halves have to agree, or an optional argument the model left
+    // out arrives as "" and is stored as a title, a subject or a note.
+    expect(readString({ subject: "" }, "subject")).toBeNull();
+    expect(readString({ subject: "   " }, "subject")).toBeNull();
+    expect(readString({ subject: "Biology" }, "subject")).toBe("Biology");
   });
 });
 

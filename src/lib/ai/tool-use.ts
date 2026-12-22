@@ -70,18 +70,30 @@ export function objectSchema(properties: Record<string, unknown>): ToolSchema {
 }
 
 /**
- * A string argument, or null when the model chose to leave it out.
+ * A string argument the model may leave out, spelled without a union.
  *
- * Written as `anyOf` rather than as `type: ["string", "null"]`, and the
- * difference matters: strict mode accepts a documented subset of JSON Schema,
- * `anyOf` is in it, and a schema it does not accept is a 400 on every
- * tool-carrying request the app makes.
+ * This was `anyOf: [string, null]`, which is valid under strict mode and
+ * worked. Then the API began counting union-typed parameters across every
+ * schema in a request and refusing above sixteen:
  *
- * Optional arguments still appear in `required` — strict mode wants every
- * property listed — so "leave it out" is spelled by sending null.
+ *   400 — Schemas contains too many parameters with union types (17
+ *   parameters with type arrays or anyOf) … limit: 16
+ *
+ * The school tool set has seventeen optional strings, so every single
+ * tool-carrying request from that panel was refused — the tutor answered
+ * from its fallbacks and nothing said why. One optional argument past the
+ * limit took the whole feature down.
+ *
+ * A limit that counts unions is one you stop spending. These are plain
+ * strings now, and "left out" is the empty string, which `readString`
+ * already reads as absent — so every tool body is unchanged. Optional
+ * arguments still appear in `required`, because strict mode wants every
+ * property listed.
  */
+const LEAVE_OUT = ' Where this says to send null, send an empty string "" instead.';
+
 export function optionalString(description: string) {
-  return { anyOf: [{ type: "string" }, { type: "null" }], description };
+  return { type: "string", description: description + LEAVE_OUT };
 }
 
 export function requiredString(description: string) {
