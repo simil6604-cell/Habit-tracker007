@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { DeleteAccountButton } from "@/components/settings/danger-zone";
 import { AIConnectionTest } from "@/components/settings/ai-connection-test";
+import { VoiceConnectionTest } from "@/components/settings/voice-connection-test";
 import { ExpressionPicker } from "@/components/settings/expression-picker";
 import { MicrophoneCheck } from "@/components/settings/microphone-check";
 import { RestoreBackupPanel } from "@/components/settings/restore-backup-panel";
@@ -296,6 +297,23 @@ export default async function SettingsPage({
             <Badge variant={isRealAIConfigured ? "success" : "accent"}>{isRealAIConfigured ? "LLM connected" : "Rule-based"}</Badge>
           </div>
           <AIConnectionTest />
+        </CardContent>
+      </Card>
+
+      <Card className="mt-4">
+        <CardHeader><CardTitle>The voice it talks in</CardTitle></CardHeader>
+        <CardContent>
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-sm text-muted">
+              {isHumanVoiceConfigured()
+                ? "An ElevenLabs key is set, so replies are spoken in a real voice. If it still sounds like your browser's own voice, press the button — a key being present is not the same as ElevenLabs accepting it."
+                : "No ElevenLabs key, so replies are read by your browser's own voice. Set ELEVENLABS_API_KEY where the app's environment variables are, and ELEVENLABS_VOICE_ID to choose the voice."}
+            </p>
+            <Badge variant={isHumanVoiceConfigured() ? "success" : "accent"}>
+              {isHumanVoiceConfigured() ? "Human voice" : "Browser voice"}
+            </Badge>
+          </div>
+          <VoiceConnectionTest />
         </CardContent>
       </Card>
 

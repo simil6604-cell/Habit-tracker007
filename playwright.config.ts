@@ -56,6 +56,10 @@ export default defineConfig({
       // banner — instead of depending on a network service, spending credit,
       // and varying run to run with whatever the model happened to reply.
       ANTHROPIC_API_KEY: "",
+      // The same reasoning for the voice: no key, so the suite runs the path
+      // a user without one is on, and the voice test reports that rather
+      // than whatever key happens to be in the developer's own .env.
+      ELEVENLABS_API_KEY: "",
       UPLOAD_DIR: testUploadDir,
       // Auth redirects are built from this — must match the test server's
       // own port or they'll bounce to whatever NEXTAUTH_URL is in .env.
