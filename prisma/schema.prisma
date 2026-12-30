@@ -409,6 +409,13 @@ model StudySession {
   completed   Boolean  @default(false)
   aiGenerated Boolean  @default(false)
 
+  // The exam-plan day this block came from, when it came from one. A plan says
+  // what to do on a day; the planner shows when in the day. Keeping the link
+  // means rebuilding or archiving the plan takes its blocks with it, and the
+  // day-plan generator can tell its own blocks from these and leave them be.
+  planDayId String?      @unique
+  planDay   ExamPlanDay? @relation(fields: [planDayId], references: [id], onDelete: Cascade)
+
   @@index([userId, start])
 }
 
@@ -862,6 +869,8 @@ model ExamPlanDay {
   minutes Int      @default(45)
   done    Boolean  @default(false)
 
+  session StudySession?
+
   @@unique([planId, date])
   @@index([planId, date])
 }
@@ -903,32 +912,32 @@ model SchoolAIUpload {
 // does not have to happen in the middle of last week's maths. Named by the
 // student; until they name it, by what they first asked.
 model SchoolAIChat {
-  id        String            @id @default(cuid())
-  userId    String
-  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id              String            @id @default(cuid())
+  userId          String
+  user            User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   // Null until it is given one. A name derived from the first question is
   // shown in the meantime — stored nowhere, so renaming is never a fight
   // with something the app wrote.
-  title     String?
+  title           String?
   // CHAT | LESSON. A lesson is the same conversation with a different brief:
   // one topic for the day, taught and then asked about. Made a kind of chat
   // rather than a second feature so it inherits the streaming, the history,
   // the photos and the tools rather than growing a second copy of each.
-  kind      String            @default("CHAT")
+  kind            String            @default("CHAT")
   // The day the lesson is for, at the start of that day — one lesson a day,
   // found again by this rather than by guessing from updatedAt.
-  lessonDate     DateTime?
+  lessonDate      DateTime?
   // What it is teaching, and where that came from.
-  lessonFocus    String?
-  lessonDetail   String?
-  lessonSource   String? // plan | review | weakest
+  lessonFocus     String?
+  lessonDetail    String?
+  lessonSource    String? // plan | review | weakest
   lessonSubjectId String?
-  lessonSubject   Subject? @relation(fields: [lessonSubjectId], references: [id], onDelete: SetNull)
+  lessonSubject   Subject?          @relation(fields: [lessonSubjectId], references: [id], onDelete: SetNull)
   lessonTopicId   String?
-  lessonTopic     Topic?   @relation(fields: [lessonTopicId], references: [id], onDelete: SetNull)
-  createdAt DateTime          @default(now())
-  updatedAt DateTime          @updatedAt
-  messages  SchoolAIMessage[]
+  lessonTopic     Topic?            @relation(fields: [lessonTopicId], references: [id], onDelete: SetNull)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  messages        SchoolAIMessage[]
 
   @@index([userId, updatedAt])
   @@index([userId, kind, lessonDate])
@@ -1262,12 +1271,10 @@ model NotebookPage {
 
 /**
  * A Cambridge syllabus, as read once and kept.
- *
  * The document is public and the same for everyone sitting it, but the row
  * belongs to an account like every other row here: one owner in one place
  * is what the ownership test rests on, and a shared table would be the one
  * exception that has to be reasoned about every time.
- *
  * `content` is the parsed document as JSON — units, sub-topics and their
  * learning outcomes. Kept whole so an answer can quote the specification
  * word for word without going back to Cambridge for every question.
@@ -1290,27 +1297,27 @@ model Syllabus {
 }
 
 model DocumentImport {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  title     String
+  id             String   @id @default(cuid())
+  userId         String
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title          String
   // The stored /uploads path. Kept so the notes can link back to the pages
   // they came from, and so a half-finished import can be carried on.
-  filePath  String
-  pageCount Int
+  filePath       String
+  pageCount      Int
   // How far the reading has got, as a 0-based page index. pageCount means done.
-  nextPage  Int      @default(0)
-  status    String   @default("READING") // READING | DONE | FAILED
+  nextPage       Int      @default(0)
+  status         String   @default("READING") // READING | DONE | FAILED
   // Why it stopped, in the words the student is shown. Null while it is fine.
-  problem   String?
-  cardCount Int      @default(0)
-  subjectId String?
-  subject   Subject? @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  problem        String?
+  cardCount      Int      @default(0)
+  subjectId      String?
+  subject        Subject? @relation(fields: [subjectId], references: [id], onDelete: SetNull)
   // The notebook page its notes were written to, once it finished. Held as a
   // plain id rather than a relation: the student owns that page afterwards
   // and may delete it, and that is not a reason to touch the import.
   notebookPageId String?
-  createdAt DateTime @default(now())
+  createdAt      DateTime @default(now())
 
   sections DocumentImportSection[]
 

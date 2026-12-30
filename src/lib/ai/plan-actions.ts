@@ -15,7 +15,10 @@ import { generateDayPlan } from "./schedule-generator";
  * sessions at the same time, which the day then counted twice.
  *
  * Only this app's own generated blocks for that day are cleared. Anything
- * typed by hand is left exactly where it is.
+ * typed by hand is left exactly where it is — and so is anything an exam plan
+ * put there, which carries the day it came from. Those belong to a run-up
+ * that spans months; regenerating one afternoon must not quietly delete a
+ * piece of it.
  */
 export async function commitDayPlan(dateIso: string) {
   const userId = await requireUserId();
@@ -27,11 +30,13 @@ export async function commitDayPlan(dateIso: string) {
   const window = { gte: dayStart, lt: dayEnd };
 
   const previous = await prisma.studySession.findMany({
-    where: { userId, aiGenerated: true, start: window },
+    where: { userId, aiGenerated: true, planDayId: null, start: window },
     select: { start: true, end: true },
   });
   if (previous.length > 0) {
-    await prisma.studySession.deleteMany({ where: { userId, aiGenerated: true, start: window } });
+    await prisma.studySession.deleteMany({
+      where: { userId, aiGenerated: true, planDayId: null, start: window },
+    });
     await prisma.calendarEvent.deleteMany({
       where: { userId, category: "STUDY", sourceType: "StudySession", start: window },
     });
