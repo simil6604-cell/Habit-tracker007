@@ -7,7 +7,7 @@ import { detectProvider, flashcardDecks } from "@/lib/school/revision-links";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { FlashcardReview } from "@/components/school/flashcard-review";
+import { StudyModesPanel } from "@/components/school/study-modes-panel";
 import { GenerateFromConfusionsButton } from "@/components/school/generate-from-confusions-button";
 import { Trash2, Sparkles, Layers, ExternalLink } from "lucide-react";
 
@@ -92,7 +92,10 @@ export default async function FlashcardsPage() {
           <CardTitle>Review</CardTitle>
         </CardHeader>
         <CardContent>
-          <FlashcardReview cards={due.map((c) => ({ id: c.id, front: c.front, back: c.back, topic: c.topic }))} />
+          <StudyModesPanel
+            due={due.map((c) => ({ id: c.id, front: c.front, back: c.back, topic: c.topic, subjectId: c.subjectId }))}
+            all={cards.map((c) => ({ id: c.id, front: c.front, back: c.back, topic: c.topic, subjectId: c.subjectId }))}
+          />
         </CardContent>
       </Card>
 
