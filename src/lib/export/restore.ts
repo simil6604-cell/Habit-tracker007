@@ -386,10 +386,12 @@ export async function restoreBackup(userId: string, archive: Buffer): Promise<Re
       await create((r) => tx.timetableSlot.create({ data: r as never }), withNewId(row));
     }
 
+    // Study sessions are not in this trio: one can belong to an exam-plan day,
+    // and those are written further down. Restored here, the link would point
+    // at an id from the old database.
     for (const [key, write] of [
       ["homework", (row: Record<string, unknown>) => tx.homework.create({ data: row as never })],
       ["exams", (row: Record<string, unknown>) => tx.exam.create({ data: row as never })],
-      ["studySessions", (row: Record<string, unknown>) => tx.studySession.create({ data: row as never })],
     ] as const) {
       for (const entry of rows(data[key])) {
         const row = scalars(entry, owned);
@@ -680,6 +682,17 @@ export async function restoreBackup(userId: string, archive: Buffer): Promise<Re
         if (!checkRow) continue;
         await create((r) => tx.examPlanCheckIn.create({ data: r as never }), withNewId(checkRow));
       }
+    }
+
+    // Now that the plan days exist and the id map knows them, the blocks. A
+    // session whose day did not come back in this backup is still restored —
+    // it is an hour of the student's work — it just stops being a plan's.
+    for (const entry of rows(data.studySessions)) {
+      const row = scalars(entry, owned);
+      if (!row) continue;
+      if (!link(row, "subjectId")) row.subjectId = null;
+      if (!link(row, "planDayId")) row.planDayId = null;
+      await create((r) => tx.studySession.create({ data: r as never }), withNewId(row));
     }
 
     const football = data.footballProfile;

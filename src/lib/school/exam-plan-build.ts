@@ -4,6 +4,7 @@ import { getAIProvider, isRealAIConfigured } from "@/lib/ai/provider";
 import { buildAcademicSystemPrompt } from "@/lib/ai/academic-prompt";
 import { fallbackPlan, parsePlan, planDates, planPrompt, type PlanDay, type WeakTopic } from "./exam-plan";
 import { freePeriodLines } from "./timetable-context";
+import { placeStudyBlock, type Interval, type PlacementSlot } from "./plan-session-times";
 
 /**
  * Building the run-up to one exam, away from the form that used to own it.
@@ -18,6 +19,72 @@ import { freePeriodLines } from "./timetable-context";
  * called from one. The user id is an argument here and comes from the
  * session at every call site, never from anything a model wrote.
  */
+
+/**
+ * Putting a finished plan into the planner, as blocks with a time.
+ *
+ * The plan already says what to do on each day. Until this ran, that was
+ * where it stopped: the planner read a different table and showed an empty
+ * week, so the one page built to show a day's work never showed any of it.
+ *
+ * Each day becomes one block, placed in a free period where the timetable
+ * has one. Days are walked in order and every block placed is counted as
+ * taken, so a second and third plan for other subjects queue up behind the
+ * first instead of booking the same forty-five minutes three times.
+ *
+ * Not fatal: a plan that exists and is readable beats no plan because its
+ * blocks could not be written, so a failure here leaves the plan standing.
+ */
+async function writePlannerBlocks(userId: string, planId: string, slots: PlacementSlot[]): Promise<number> {
+  try {
+    const plan = await prisma.examPlan.findFirst({
+      where: { id: planId, userId },
+      select: { subjectId: true, days: { select: { id: true, date: true, focus: true, minutes: true }, orderBy: { date: "asc" } } },
+    });
+    if (!plan || plan.days.length === 0) return 0;
+
+    const from = plan.days[0].date;
+    const to = new Date(plan.days[plan.days.length - 1].date);
+    to.setHours(23, 59, 59, 999);
+
+    // What this student already has on those days — blocks they typed, blocks
+    // the day planner made, and blocks the other subjects' plans put there.
+    const existing = await prisma.studySession.findMany({
+      where: { userId, start: { gte: from, lte: to } },
+      select: { start: true, end: true },
+    });
+
+    const takenByDay = new Map<string, Interval[]>();
+    const key = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+    for (const session of existing) {
+      const list = takenByDay.get(key(session.start)) ?? [];
+      list.push({ start: session.start, end: session.end });
+      takenByDay.set(key(session.start), list);
+    }
+
+    const rows = plan.days.map((day) => {
+      const k = key(day.date);
+      const taken = takenByDay.get(k) ?? [];
+      const placed = placeStudyBlock(day.date, day.minutes, slots, taken);
+      taken.push(placed);
+      takenByDay.set(k, taken);
+      return {
+        userId,
+        subjectId: plan.subjectId,
+        topicLabel: day.focus,
+        start: placed.start,
+        end: placed.end,
+        aiGenerated: true,
+        planDayId: day.id,
+      };
+    });
+
+    await prisma.studySession.createMany({ data: rows });
+    return rows.length;
+  } catch {
+    return 0;
+  }
+}
 
 export type BuiltPlan = {
   planId: string;
@@ -58,10 +125,19 @@ export async function archiveExamPlans(
   });
   if (plans.length === 0) return { titles: [] };
 
+  const ids = plans.map((plan) => plan.id);
   await prisma.examPlan.updateMany({
-    where: { userId, id: { in: plans.map((plan) => plan.id) } },
+    where: { userId, id: { in: ids } },
     data: { archivedAt: new Date() },
   });
+
+  // An archived plan's blocks go with it. Leaving them would fill the planner
+  // with the run-up the student just replaced, and the replacement's own
+  // blocks would be placed around ghosts of it.
+  await prisma.studySession.deleteMany({
+    where: { userId, planDay: { planId: { in: ids } } },
+  });
+
   return { titles: plans.map((plan) => plan.title) };
 }
 
@@ -147,25 +223,28 @@ export async function buildExamPlan(
   const base = fallbackPlan(dates, topics, subjectName ?? "This subject", exam.date);
   let days: PlanDay[] = base;
 
+  // The timetable, so the plan lands in time they actually have. A plan that
+  // books Tuesday afternoon for someone who is in a double lesson then is a
+  // plan they stop following on Tuesday. Read once, for two jobs: the prompt
+  // reads it as prose, and the blocks written into the planner are placed by
+  // it — so a plan built with no AI at all still lands in real free periods.
+  const slots = await prisma.timetableSlot.findMany({
+    where: { userId },
+    orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+    select: {
+      dayOfWeek: true,
+      startTime: true,
+      endTime: true,
+      periodName: true,
+      periodType: true,
+      label: true,
+      subject: { select: { name: true } },
+    },
+  });
+
   if (isRealAIConfigured) {
     try {
       const school = await prisma.school.findUnique({ where: { userId } });
-      // The timetable, so the plan lands in time they actually have. A plan
-      // that books Tuesday afternoon for someone who is in a double lesson
-      // then is a plan they stop following on Tuesday.
-      const slots = await prisma.timetableSlot.findMany({
-        where: { userId },
-        orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
-        select: {
-          dayOfWeek: true,
-          startTime: true,
-          endTime: true,
-          periodName: true,
-          periodType: true,
-          label: true,
-          subject: { select: { name: true } },
-        },
-      });
       const free = freePeriodLines(
         slots.map((slot) => ({
           dayOfWeek: slot.dayOfWeek,
@@ -211,6 +290,8 @@ export async function buildExamPlan(
       },
     },
   });
+
+  await writePlannerBlocks(userId, plan.id, slots);
 
   return {
     ok: true,
