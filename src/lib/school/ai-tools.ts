@@ -5,7 +5,7 @@ import { EPISODE_LENGTHS, writeEpisode } from "./podcast-episode";
 import { formatLength, NEW_EPISODE_STYLE } from "./podcast";
 import { archiveExamPlans, buildExamPlan } from "./exam-plan-build";
 import { studyMaterialBlock } from "./study-material";
-import { describeLibrary, fileItems, tidyBySubject, type FilingRequest } from "@/lib/library/organise";
+import { describeLibrary, fileItems, shelfForNewCard, tidyBySubject, type FilingRequest } from "@/lib/library/organise";
 import { MAX_TOPICS_PER_CALL, newTopics } from "./topic-list";
 import {
   objectSchema,
@@ -268,7 +268,7 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
     {
       name: "make_flashcards",
       description:
-        `Write flashcards into the student's own deck, where the app's spaced repetition will bring them back. Use it when they ask for cards, or when you have just explained something they keep getting wrong and cards would make it stick. Up to ${MAX_CARDS_PER_CALL} at a time. Write real questions and real answers — these are revised from, not read once.`,
+        `Write flashcards into the student's own deck, where the app's spaced repetition will bring them back. Use it when they ask for cards, or when you have just explained something they keep getting wrong and cards would make it stick. Up to ${MAX_CARDS_PER_CALL} at a time. They are filed in their subject's library folder on their own, so name the subject whenever you know it. Write real questions and real answers — these are revised from, not read once.`,
       schema: objectSchema({
         subject: optionalString("The subject the cards belong to, as the student calls it. Null for none."),
         topic: optionalString("A short topic label for the cards, e.g. 'Osmosis'. Null for none."),
@@ -298,9 +298,10 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
 
         if (rows.length === 0) return failed("No usable cards — each one needs both a front and a back.");
 
+        const shelf = await shelfForNewCard(userId, subject?.id, topic);
         for (const card of rows) {
           await prisma.flashcard.create({
-            data: { userId, subjectId: subject?.id ?? null, topic, front: card.front, back: card.back },
+            data: { userId, subjectId: subject?.id ?? null, topic, front: card.front, back: card.back, ...shelf },
           });
         }
         const where = [subject?.name, topic].filter(Boolean).join(" · ");

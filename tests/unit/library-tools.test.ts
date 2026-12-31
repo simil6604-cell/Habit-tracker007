@@ -93,3 +93,41 @@ it("can look, tidy, and split a subject into sections by topic", async () => {
   expect(await prisma.flashcard.count({ where: { userId: stranger, folderId: null } })).toBe(61);
   expect(await prisma.libraryFolder.count({ where: { userId: stranger } })).toBe(0);
 });
+
+it("files a new card in its subject's folder, and in the section of its topic when there is one", async () => {
+  const userId = await student("cards@example.com");
+  const { tools } = schoolAITools(userId);
+  const make = (subject: string, topic: string, front: string) =>
+    tools.find((t) => t.name === "make_flashcards")!.run({ subject, topic, cards: [{ front, back: "A" }] });
+  const where = async (front: string) => {
+    const card = await prisma.flashcard.findFirstOrThrow({
+      where: { userId, front },
+      select: { folder: { select: { name: true } }, section: { select: { name: true } } },
+    });
+    return [card.folder?.name ?? null, card.section?.name ?? null];
+  };
+
+  // No folder yet: it is made, once, and the older loose cards are not touched.
+  await make("Biology", "Enzymes", "first");
+  await make("Biology", "Enzymes", "second");
+  expect(await where("first")).toEqual(["Biology", null]);
+  expect(await prisma.libraryFolder.count({ where: { userId } })).toBe(1);
+  expect(await where("Question 1")).toEqual([null, null]);
+
+  const folder = await prisma.libraryFolder.findFirstOrThrow({ where: { userId } });
+  await prisma.librarySection.create({ data: { userId, folderId: folder.id, name: "enzymes" } });
+  await make("Biology", "Enzymes", "third");
+  await make("Biology", "Respiration", "fourth");
+  await make("", "", "fifth");
+  expect(await where("third")).toEqual(["Biology", "enzymes"]);
+  expect(await where("fourth")).toEqual(["Biology", null]);
+  expect(await where("fifth"), "no subject, no guess").toEqual([null, null]);
+});
+
+it("does not file under somebody else's subject", async () => {
+  const { shelfForNewCard } = await import("@/lib/library/organise");
+  const mine = await student("a@example.com");
+  const theirs = await student("b@example.com");
+  const subject = await prisma.subject.findFirstOrThrow({ where: { userId: theirs } });
+  expect(await shelfForNewCard(mine, subject.id)).toEqual({ folderId: null, sectionId: null });
+});

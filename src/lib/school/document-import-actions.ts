@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { requireUserId } from "@/lib/auth/require-user";
 import { prisma } from "@/lib/db/prisma";
+import { shelfForNewCard } from "@/lib/library/organise";
 import { readUploadedImage, saveUploadedDocument, deleteUploadedImage } from "@/lib/uploads/save-image";
 import { getAIProvider, isRealAIConfigured } from "@/lib/ai/provider";
 import { aiFailureMessage } from "@/lib/ai/api-key";
@@ -231,14 +232,19 @@ export async function continueDocumentImport(importId: string): Promise<ImportSt
   );
 
   const heading = parsed.heading || `Pages ${batch.from}–${batch.to}`;
+  const topic = heading.slice(0, 120);
+  // Asked only when there is a card to file, or an import with nothing new in
+  // it would leave an empty folder behind.
+  const shelf = cards.length > 0 ? await shelfForNewCard(userId, row.subject?.id, topic) : {};
   for (const card of cards) {
     await prisma.flashcard.create({
       data: {
         userId,
         subjectId: row.subject?.id ?? null,
-        topic: heading.slice(0, 120),
+        topic,
         front: card.front,
         back: card.back,
+        ...shelf,
       },
     });
   }

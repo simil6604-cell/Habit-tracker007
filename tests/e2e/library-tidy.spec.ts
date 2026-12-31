@@ -89,3 +89,19 @@ test("one tap puts everything loose into its subject, and says what stayed", asy
   expect((await prisma.flashcard.findUniqueOrThrow({ where: { id: byHand.id } })).folderId).toBe(german.id);
   expect((await prisma.flashcard.findUniqueOrThrow({ where: { id: theirs.id } })).folderId).toBeNull();
 });
+
+test("a card added by hand goes straight into its subject's folder", async ({ page }) => {
+  const userId = await register(page);
+  await prisma.subject.create({ data: { userId, name: "Biology" } });
+
+  await page.goto("/school/flashcards");
+  await page.fill('input[name="front"]', "What is osmosis?");
+  await page.fill('input[name="back"]', "Diffusion of water");
+  await page.locator('select[name="subjectId"]').selectOption({ label: "Biology" });
+  await page.getByRole("button", { name: "Add card" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "What is osmosis?" })).toBeVisible();
+
+  await page.goto("/library");
+  await expect(page.getByTestId("library-folders").getByRole("link", { name: /^Biology/ })).toContainText("1");
+  await expect(page.getByTestId("sort-by-subject"), "nothing left to sort").toHaveCount(0);
+});

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { requireUserId } from "@/lib/auth/require-user";
 import { prisma } from "@/lib/db/prisma";
+import { shelfForNewCard } from "@/lib/library/organise";
 import { schedule, type ReviewResult } from "./srs";
 import { getAIProvider, isRealAIConfigured } from "@/lib/ai/provider";
 import { buildAcademicSystemPrompt } from "@/lib/ai/academic-prompt";
@@ -13,14 +14,11 @@ export async function createFlashcard(formData: FormData) {
   const back = String(formData.get("back") ?? "").trim();
   if (!front || !back) return;
 
+  const subjectId = String(formData.get("subjectId") ?? "") || null;
+  const topic = String(formData.get("topic") ?? "") || null;
+  const shelf = await shelfForNewCard(userId, subjectId, topic);
   await prisma.flashcard.create({
-    data: {
-      userId,
-      subjectId: String(formData.get("subjectId") ?? "") || null,
-      topic: String(formData.get("topic") ?? "") || null,
-      front,
-      back,
-    },
+    data: { userId, subjectId, topic, front, back, ...shelf },
   });
   revalidatePath("/school/flashcards");
 }
@@ -100,9 +98,10 @@ export async function generateFlashcardsFromWeakTopics() {
       ];
     }
 
+    const shelf = await shelfForNewCard(userId, topic.subjectId, topic.name);
     for (const c of cards) {
       await prisma.flashcard.create({
-        data: { userId, subjectId: topic.subjectId, topic: topic.name, front: c.front, back: c.back },
+        data: { userId, subjectId: topic.subjectId, topic: topic.name, front: c.front, back: c.back, ...shelf },
       });
     }
   }
@@ -177,6 +176,7 @@ export async function generateFlashcardsFromConfusions(): Promise<{ created: num
         front: cards[0].front,
         back: cards[0].back,
         sourceLogEntryId: entry.id,
+        ...(await shelfForNewCard(userId, entry.topic.subjectId, entry.topic.name)),
       },
     });
     created++;
