@@ -5,6 +5,7 @@ import { EPISODE_LENGTHS, writeEpisode } from "./podcast-episode";
 import { formatLength, NEW_EPISODE_STYLE } from "./podcast";
 import { archiveExamPlans, buildExamPlan } from "./exam-plan-build";
 import { studyMaterialBlock } from "./study-material";
+import { describeLibrary, fileItems, tidyBySubject, type FilingRequest } from "@/lib/library/organise";
 import { MAX_TOPICS_PER_CALL, newTopics } from "./topic-list";
 import {
   objectSchema,
@@ -44,6 +45,9 @@ import {
 
 /** Per call, so a "make me cards on this chapter" can't write a hundred rows. */
 export const MAX_CARDS_PER_CALL = 20;
+
+/** Enough to give every topic of a subject its own section in one go. */
+export const MAX_MOVES_PER_CALL = 25;
 
 function ok(message: string): ToolOutcome {
   return { ok: true, message };
@@ -667,6 +671,109 @@ export function schoolAITools(userId: string): { tools: ProviderTool[]; done: st
             episode.style === "READING" ? "their own notes read out by one voice" : "two voices talking it through"
           }, and is on their podcast page — the link under your reply plays it. Tell them it is ready; do not write the script out in the chat.`
         );
+      },
+    },
+    {
+      name: "look_at_library",
+      description:
+        "See how My Library is arranged: its folders and their sections with how much is in each, how much is loose in no folder, and what there is by subject and topic. Use it before filing things by topic, so you use the names that are really there, and when they ask what is in their library.",
+      schema: objectSchema({}),
+      async run() {
+        // Not recorded in "Done in your app": looking is not doing.
+        return ok(await describeLibrary(userId));
+      },
+    },
+    {
+      name: "tidy_library",
+      description:
+        "Put everything loose in My Library into the folder of its subject, making the folder if there is none. Use it when they ask for order in their library, say it is a mess, or want things sorted by subject. It leaves alone whatever is already in a folder, and deletes nothing. To sort further inside a subject, by topic, use file_in_library.",
+      schema: objectSchema({
+        subject: optionalString("Only this subject, as the student calls it. Null for all of them, which is usually right."),
+      }),
+      async run(input) {
+        const named = readString(input, "subject", 80);
+        const { subject, subjects } = await findSubject(userId, named);
+        if (named && !subject) {
+          return failed(`No subject called "${named}". This student takes: ${subjectList(subjects)}. Try one of those, or send null.`);
+        }
+
+        const { moved, withoutSubject } = await tidyBySubject(userId, subject?.id);
+        const left =
+          withoutSubject > 0
+            ? ` ${withoutSubject} loose with no subject recorded stayed where they were; look_at_library and file_in_library can place those.`
+            : "";
+        if (moved.length === 0) return ok(`Nothing loose to sort${subject ? ` in ${subject.name}` : ""}, so nothing changed.${left}`);
+        const summary = moved.map(({ folder, count }) => `${count} into ${folder}`).join(", ");
+        record(`[Sorted your library: ${summary}](/library)`);
+        return ok(`Sorted: ${summary}.${left}`);
+      },
+    },
+    {
+      name: "file_in_library",
+      description:
+        `Move things in My Library into a folder, and into a section inside it if you name one. Folders and sections that do not exist are made. Use it when they want something filed somewhere particular, a new folder or section, or a subject split up by topic — one move per topic, up to ${MAX_MOVES_PER_CALL} in one call. Call look_at_library first when you are going by topic. Pick things by subject, topic or words; whatever you give must all fit. Leave all three empty to only make the folder or section. Nothing is deleted, and you cannot delete or rename folders: that is on the Library page.`,
+      schema: objectSchema({
+        moves: {
+          type: "array",
+          description: `What goes where, up to ${MAX_MOVES_PER_CALL}. A thing goes with the first move that fits it.`,
+          items: objectSchema({
+            subject: optionalString("Things of this subject, as the student calls it. Null for any."),
+            topic: optionalString("Things under this topic, as look_at_library names it. Null for any."),
+            about: optionalString("Things containing all of these words, in the language of the material. Null for any."),
+            folder: requiredString("The folder they go into, e.g. 'Biology'."),
+            section: optionalString("The section inside that folder, e.g. 'Enzymes'. Null for none."),
+          }),
+        },
+        move_filed: {
+          type: "boolean",
+          description:
+            "True to also move things that are already filed somewhere else — only when they asked for those to be moved. False leaves them where they were put.",
+        },
+      }),
+      async run(input) {
+        const requests: FilingRequest[] = [];
+        const problems: string[] = [];
+        for (const move of readObjects(input, "moves", MAX_MOVES_PER_CALL)) {
+          const folder = readString(move, "folder", 80);
+          if (!folder) {
+            problems.push("A move without a folder was skipped.");
+            continue;
+          }
+          const named = readString(move, "subject", 80);
+          const { subject, subjects } = await findSubject(userId, named);
+          // Dropped rather than run without it: "Chemistry, into Science"
+          // with the subject ignored would sweep up every subject there is.
+          if (named && !subject) {
+            problems.push(`No subject called "${named}". This student takes: ${subjectList(subjects)}.`);
+            continue;
+          }
+          requests.push({
+            subjectId: subject?.id ?? null,
+            topic: readString(move, "topic", 120),
+            about: readString(move, "about", 200),
+            folder,
+            section: readString(move, "section", 80),
+          });
+        }
+        if (requests.length === 0) return failed(problems.join(" ") || "Say what goes into which folder.");
+
+        const results = await fileItems(userId, requests, readBoolean(input, "move_filed"));
+        const lines: string[] = [];
+        for (const result of results) {
+          if (!result.ok) {
+            problems.push(result.error);
+            continue;
+          }
+          const place = [result.folder, result.section].filter(Boolean).join(" → ");
+          const stayed = result.matched - result.moved;
+          if (result.moved > 0) record(`[Filed ${result.moved} in ${place}](/library)`);
+          else if (result.matched === 0) record(`[${place} is ready in your library](/library)`);
+          lines.push(
+            `${place}: ${result.moved} moved${stayed > 0 ? `, ${stayed} left where they already were` : ""}.`
+          );
+        }
+        if (lines.length === 0) return failed(`${problems.join(" ")} look_at_library lists the topics there really are.`);
+        return ok([...lines, ...problems].join("\n"));
       },
     },
   ];

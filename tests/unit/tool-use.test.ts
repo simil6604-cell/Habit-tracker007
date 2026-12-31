@@ -163,7 +163,9 @@ describe("the school tutor's tools", () => {
       "add_exam",
       "add_homework",
       "archive_study_plan",
+      "file_in_library",
       "log_confusion",
+      "look_at_library",
       "look_up_my_notes",
       "look_up_syllabus",
       "make_flashcards",
@@ -171,6 +173,7 @@ describe("the school tutor's tools", () => {
       "make_study_plan",
       "make_topics",
       "rate_topic",
+      "tidy_library",
     ]);
     for (const name of names) expect(SCHOOL_AI_STYLE_PROMPT, name).toContain(name);
   });

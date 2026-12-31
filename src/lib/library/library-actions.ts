@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requireUserId } from "@/lib/auth/require-user";
 import { prisma } from "@/lib/db/prisma";
 import { parseFolderName, splitLibraryItemId } from "./library";
+import { tidyBySubject, type TidyResult } from "./organise";
 import { plannedFolders, plannedSections, STARTER_SECTIONS } from "./starter-structure";
 
 export type FolderFormState = { error?: string; ok?: boolean } | undefined;
@@ -157,6 +158,14 @@ export async function setUpSubjectFolders(): Promise<{ created: number; sections
 
   revalidatePath("/library");
   return { created: createdFolders, sections: createdSections };
+}
+
+/** Every loose thing into its subject's folder, in one tap. */
+export async function tidyLibrary(): Promise<TidyResult> {
+  const userId = await requireUserId();
+  const result = await tidyBySubject(userId);
+  revalidatePath("/library");
+  return result;
 }
 
 // The folder is a bound argument and the previous state comes second, which is

@@ -3,13 +3,14 @@
 import { useSafeTransition } from "@/lib/hooks/use-safe-transition";
 import { useActionState, useRef, useState } from "react";
 import Link from "next/link";
-import { Folder, FolderOpen, Plus, Sparkles, X } from "lucide-react";
+import { Folder, FolderInput, FolderOpen, Plus, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   createLibraryFolder,
   deleteLibraryFolder,
   setUpSubjectFolders,
+  tidyLibrary,
   type FolderFormState,
 } from "@/lib/library/library-actions";
 import { MAX_FOLDER_NAME } from "@/lib/library/library";
@@ -43,6 +44,7 @@ export function LibraryFolders({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-xl font-semibold tracking-tight">Folders</h2>
         <div className="flex flex-wrap items-center gap-2">
+          <SortBySubject unfiledCount={unfiledCount} />
           <SetUpSubjects />
           {folders.length > 0 && !open && (
             <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
@@ -157,6 +159,47 @@ export function LibraryFolders({
         </div>
       )}
     </section>
+  );
+}
+
+/**
+ * Files everything loose under its subject.
+ *
+ * Gone once nothing is loose, but the sentence saying what it did stays — a
+ * button that vanishes with its own answer looks like it did nothing.
+ */
+function SortBySubject({ unfiledCount }: { unfiledCount: number }) {
+  const [pending, startTransition] = useSafeTransition();
+  const [done, setDone] = useState<string | null>(null);
+
+  return (
+    <>
+      {done && (
+        <p className="text-xs text-muted" role="status" data-testid="sort-by-subject-result">
+          {done}
+        </p>
+      )}
+      {unfiledCount > 0 && (
+        <Button
+          size="sm"
+          disabled={pending}
+          data-testid="sort-by-subject"
+          onClick={() =>
+            startTransition(async () => {
+              const { moved, withoutSubject } = await tidyLibrary();
+              const parts = moved.map(({ folder, count }) => `${count} into ${folder}`);
+              const left =
+                withoutSubject > 0
+                  ? ` ${withoutSubject} ${withoutSubject === 1 ? "has" : "have"} no subject, so ${withoutSubject === 1 ? "it" : "they"} stayed loose.`
+                  : "";
+              setDone(`${parts.length > 0 ? `Sorted ${parts.join(", ")}.` : "Nothing to sort."}${left}`);
+            })
+          }
+        >
+          <FolderInput size={14} /> {pending ? "Sorting…" : "Sort by subject"}
+        </Button>
+      )}
+    </>
   );
 }
 
