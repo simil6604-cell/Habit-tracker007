@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db/prisma";
 import { notePreview, parseNoteDoc } from "@/lib/notebook/note-doc";
-import { MAX_FOLDER_NAME, parseFolderName } from "./library";
+import { MAX_FOLDER_NAME, normalizeForSearch, parseFolderName } from "./library";
 import {
   folderForSubject,
   isEmptyMatch,
@@ -135,6 +135,63 @@ async function putItems(
   return moved;
 }
 
+async function makeSubjectFolder(userId: string, subjectName: string): Promise<{ id: string; name: string }> {
+  const name = subjectName.trim().slice(0, MAX_FOLDER_NAME).trim();
+  return prisma.libraryFolder.upsert({
+    where: { userId_name: { userId, name } },
+    create: { userId, name },
+    update: {},
+    select: { id: true, name: true },
+  });
+}
+
+export type Shelf = { folderId: string | null; sectionId: string | null };
+
+/**
+ * Where a new card goes, so that it never arrives loose.
+ *
+ * The same folder the tidy button would pick, made if it is missing. And when
+ * that folder has a section named after the card's topic — which is what it
+ * looks like once the tutor has split it up — that section, so the next card
+ * on enzymes joins the others. Only on the exact name: a card in the wrong
+ * section is harder to find than one lying in the right folder.
+ *
+ * Never throws. The card is what was asked for and the shelf is a courtesy;
+ * a card that cannot be filed is still written, and the button still finds it.
+ */
+export async function shelfForNewCard(
+  userId: string,
+  subjectId: string | null | undefined,
+  topic?: string | null
+): Promise<Shelf> {
+  const loose: Shelf = { folderId: null, sectionId: null };
+  if (!subjectId) return loose;
+  try {
+    const [subjects, folders] = await Promise.all([
+      prisma.subject.findMany({ where: { userId }, select: { id: true, name: true } }),
+      prisma.libraryFolder.findMany({ where: { userId }, select: { id: true, name: true } }),
+    ]);
+    const subject = subjects.find((row) => row.id === subjectId);
+    if (!subject) return loose;
+
+    const names = subjects.map((row) => row.name);
+    const folder =
+      folderForSubject(subject.name, folders, names) ?? (await makeSubjectFolder(userId, subject.name));
+
+    const wanted = normalizeForSearch(topic ?? "");
+    if (!wanted) return { folderId: folder.id, sectionId: null };
+    const sections = await prisma.librarySection.findMany({
+      where: { userId, folderId: folder.id },
+      select: { id: true, name: true },
+    });
+    const section = sections.find((row) => normalizeForSearch(row.name) === wanted);
+    return { folderId: folder.id, sectionId: section?.id ?? null };
+  } catch (err) {
+    console.error("[library] a new card could not be filed", err);
+    return loose;
+  }
+}
+
 export type TidyResult = {
   moved: { folder: string; count: number }[];
   /** Loose things with no subject recorded. Guessing would be worse than leaving them. */
@@ -165,13 +222,7 @@ export async function tidyBySubject(userId: string, onlySubjectId?: string | nul
 
     let folder = folderForSubject(subject.name, folders, names);
     if (!folder) {
-      const name = subject.name.trim().slice(0, MAX_FOLDER_NAME).trim();
-      folder = await prisma.libraryFolder.upsert({
-        where: { userId_name: { userId, name } },
-        create: { userId, name },
-        update: {},
-        select: { id: true, name: true },
-      });
+      folder = await makeSubjectFolder(userId, subject.name);
       folders.push(folder);
     }
     const count = await putItems(userId, mine, folder.id, null);
